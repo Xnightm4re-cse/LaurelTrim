@@ -82,6 +82,22 @@ object SalonRules {
         }
     }
 
+    fun compensationSummary(salary: String, commissionPct: String, currency: String): String? {
+        val cleanSalary = salary.trim()
+        val cleanCommission = commissionPct.trim()
+        if (cleanSalary.isEmpty() && cleanCommission.isEmpty()) return null
+        val parts = buildList {
+            if (cleanSalary.isNotEmpty()) add("Salary · " + money(cleanSalary, currency))
+            if (cleanCommission.isNotEmpty()) add("$cleanCommission% commission")
+        }
+        return parts.joinToString(" · ")
+    }
+
+    fun payrollEmployeeLabel(displayName: String, employeeCode: String, active: Boolean = true): String {
+        val base = listOf(displayName.trim(), employeeCode.trim()).filter(String::isNotEmpty).joinToString(" · ")
+        return if (active) base else "$base (Inactive)"
+    }
+
     fun visitTransitions(status: String, desk: Boolean, assigned: Boolean, customer: Boolean, future: Boolean): List<String> =
         when (status) {
             "pending" -> if (desk) listOf("confirmed", "cancelled") else if (customer && future) listOf("cancelled") else emptyList()

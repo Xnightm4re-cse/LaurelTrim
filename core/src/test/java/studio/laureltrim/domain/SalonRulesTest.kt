@@ -71,4 +71,15 @@ class SalonRulesTest {
         assertNull(SalonRules.fieldError("time", "09:30", required = true))
         assertNotNull(SalonRules.fieldError("time", "25:99", required = true))
     }
+    @Test fun compensationSummaryOmitsRedactedPayrollAndFormatsAuthorizedValues() {
+        assertNull(SalonRules.compensationSummary("", "", "BDT"))
+        assertNull(SalonRules.compensationSummary("   ", "  ", "BDT"))
+        assertEquals("Salary · BDT 25000.00 · 15% commission", SalonRules.compensationSummary("25000", "15", "BDT"))
+        assertEquals("Salary · BDT 25000.00", SalonRules.compensationSummary("25000", "", "BDT"))
+    }
+    @Test fun payrollEmployeeLabelFormatsActiveAndInactiveStaffWithoutSalary() {
+        assertEquals("Nadia · LT-4", SalonRules.payrollEmployeeLabel("Nadia", "LT-4", active = true))
+        assertEquals("Nadia · LT-4 (Inactive)", SalonRules.payrollEmployeeLabel("Nadia", "LT-4", active = false))
+        assertEquals("Nadia", SalonRules.payrollEmployeeLabel("Nadia", "", active = true))
+    }
 }

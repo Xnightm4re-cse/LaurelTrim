@@ -47,9 +47,9 @@ import studio.laureltrim.domain.SalonRules
 @Composable fun Tools(go:(String)->Unit) {
     val s=LocalScreen.current; Section("Salon operations")
     val routes=listOf(Triple("staff.manage","Team directory","team"),Triple("catalog.manage","Services","services"),
-        Triple("plans.manage","Memberships, offers & rewards","plans"),Triple("stock.manage","Stockroom","stock"),
-        Triple("finance.read","Financial reports","reports"))
+        Triple("plans.manage","Memberships, offers & rewards","plans"),Triple("stock.manage","Stockroom","stock"))
     routes.filter{s.can(it.first)}.forEach{(_,label,target)->Action(label){go(target)}}
+    if(s.can("finance.read") || s.can("finance.write")) Action("Financial reports"){go("reports")}
     if(s.can("crm.manage") || s.can("schedule.manage")) Action("Customer directory"){go("people")}
     if(s.can("cash.collect") || s.can("finance.read")) Action("Payments & receipts"){go("wallet")}
     Action("Inbox & support"){go("inbox")};Action("My shift"){go("shift")}
@@ -182,7 +182,8 @@ import studio.laureltrim.domain.SalonRules
                 val id=e.str("id");Photo(e.str("photo_path"),e.str("display_name"))
                 Detail(e.str("display_name"),e.str("employee_code")+" · "+e.str("designation")+" · "+if(e.optBoolean("active")) "Active" else "Inactive")
                 Text(listOf(e.str("phone"),e.str("email")).filter(String::isNotBlank).joinToString(" · "))
-                Text("Joined "+e.str("joined")+" · "+SalonRules.label(e.str("role")));Text("Salary · "+SalonRules.money(e.str("salary"),s.currency)+" · "+e.str("commission_pct")+"% commission")
+                Text("Joined "+e.str("joined")+" · "+SalonRules.label(e.str("role")))
+                SalonRules.compensationSummary(e.str("salary"),e.str("commission_pct"),s.currency)?.let { Text(it) }
                 if(e.strings("skills").isNotEmpty()) Text(e.strings("skills").joinToString())
                 val empSchedules=schedulesByEmployee[id].orEmpty().sortedWith(compareBy<JSONObject>{it.optInt("weekday")}.thenBy{it.str("opens")})
                 Text("Weekly schedule",style=MaterialTheme.typography.labelLarge)
@@ -334,22 +335,30 @@ import studio.laureltrim.domain.SalonRules
 @Composable fun Reports() {
     val s=LocalScreen.current;val today=LocalDate.now(s.zone)
     var period by rememberSaveable{mutableStateOf("month")};var date by rememberSaveable{mutableStateOf(today.toString())}
-    Section("Business reports");Select("Period",options("day","week","month","year"),period){period=it};DateField("Report date",date){date=it}
-    val selected=LocalDate.parse(date);val start=when(period){"week"->selected.minusDays((selected.dayOfWeek.value-1).toLong());"month"->selected.withDayOfMonth(1);"year"->selected.withDayOfYear(1);else->selected}
-    val end=when(period){"week"->start.plusDays(6);"month"->start.plusMonths(1).minusDays(1);"year"->start.plusYears(1).minusDays(1);else->start}
-    Remote("report",obj("from" to start.toString(),"to" to end.toString())){r->
-        Hero("Net revenue",SalonRules.money(r.str("revenue"),s.currency),start.toString()+" – "+end)
-        Panel{for(k in listOf("receipts","expenses","salaries","commissions","supplies","profit","pending")) Detail(SalonRules.label(k),SalonRules.money(r.str(k),s.currency))}
-        Panel{for(k in listOf("customers","new_customers","active_memberships","appointments","completed","cancelled","low_stock")) Text(SalonRules.label(k)+" · "+r.str(k))}
-        for((k,label) in listOf("daily" to "Daily revenue","monthly" to "Monthly revenue","service_revenue" to "Service revenue","popularity" to "Popular services",
-            "team" to "Employee performance","distribution" to "Membership distribution","retention" to "Customer retention")) {
-            Section(label);if(k=="daily") RevenueTrend(r.rows(k),start,end) else Chart(r.rows(k))
+    Section("Business reports")
+    if(s.can("finance.read")) {
+        Select("Period",options("day","week","month","year"),period){period=it};DateField("Report date",date){date=it}
+        val selected=LocalDate.parse(date);val start=when(period){"week"->selected.minusDays((selected.dayOfWeek.value-1).toLong());"month"->selected.withDayOfMonth(1);"year"->selected.withDayOfYear(1);else->selected}
+        val end=when(period){"week"->start.plusDays(6);"month"->start.plusMonths(1).minusDays(1);"year"->start.plusYears(1).minusDays(1);else->start}
+        Remote("report",obj("from" to start.toString(),"to" to end.toString())){r->
+            Hero("Net revenue",SalonRules.money(r.str("revenue"),s.currency),start.toString()+" – "+end)
+            Panel{for(k in listOf("receipts","expenses","salaries","commissions","supplies","profit","pending")) Detail(SalonRules.label(k),SalonRules.money(r.str(k),s.currency))}
+            Panel{for(k in listOf("customers","new_customers","active_memberships","appointments","completed","cancelled","low_stock")) Text(SalonRules.label(k)+" · "+r.str(k))}
+            for((k,label) in listOf("daily" to "Daily revenue","monthly" to "Monthly revenue","service_revenue" to "Service revenue","popularity" to "Popular services",
+                "team" to "Employee performance","distribution" to "Membership distribution","retention" to "Customer retention")) {
+                Section(label);if(k=="daily") RevenueTrend(r.rows(k),start,end) else Chart(r.rows(k))
+            }
         }
     }
     if(s.can("finance.write")) {
         EditAction("Record expense","expense",listOf(Field("label","Expense description"),Field("amount","Amount",type="number"),Field("date","Expense date",today.toString(),"date")))
-        Remote("team"){team->EditAction("Record salary payment","salary",listOf(Field("employee_id","Employee",type="choice",options=team.rows("employees").choices("display_name")),
-            Field("period","Payroll month",today.withDayOfMonth(1).toString(),"date"),Field("amount","Amount paid",type="number")))}
+        Remote("payroll_roster"){roster->
+            val employeeOptions=roster.rows("employees").map{e->
+                Choice(e.str("id"),SalonRules.payrollEmployeeLabel(e.str("display_name"),e.str("employee_code"),e.optBoolean("active",true)))
+            }
+            EditAction("Record salary payment","salary",listOf(Field("employee_id","Employee",type="choice",options=employeeOptions),
+                Field("period","Payroll month",today.withDayOfMonth(1).toString(),"date"),Field("amount","Amount paid",type="number")))
+        }
     }
 }
 @Composable private fun Chart(rows:List<JSONObject>) {

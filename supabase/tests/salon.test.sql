@@ -180,5 +180,140 @@ select ok((select email is null and billing_address is null and billing_city is 
 select ok(exists(select from audit_logs where operation='customers.insert' and record_id=pg_temp.v('crm_customer')),'Customer creation writes an audit log entry');
 select ok(exists(select from audit_logs where operation='customers.update' and record_id=pg_temp.v('crm_customer')),'Customer edit writes an audit log entry');
 select ok(exists(select from salon_changes where audience='account' and recipient=pg_temp.v('owner')::uuid),'Customer change invalidates Realtime channel for CRM staff');
+-- Phase 1.1 security remediation regression checks:
+-- Manager salary privacy, schedule_clear active/in-progress/completed/cancelled guards,
+-- CRM contact consistency across profile/signup/auth sync, and finance-only payroll_roster
+insert into fixture_keys select n,gen_random_uuid()::text from unnest(array['manager1','manager2','finance_only','other_branch','other_stylist','other_owner']) n;
+insert into branches(id,slug,name,timezone) values(pg_temp.v('other_branch')::uuid,'other-'||pg_temp.v('other_branch'),'Other branch','UTC');
+insert into auth.users(id,email,raw_user_meta_data,raw_app_meta_data)
+ select val::uuid,val||'@fixture.invalid',jsonb_build_object('full_name',key),'{"salon_staff":true}'::jsonb
+ from fixture_keys where key in ('manager1','manager2','finance_only','other_stylist','other_owner');
+update employees set salary=90000,commission_pct=25 where profile_id=pg_temp.v('owner')::uuid;
+update employees set salary=30000,commission_pct=15 where profile_id=pg_temp.v('stylist')::uuid;
+insert into employees(profile_id,branch_id,display_name,designation,salary,commission_pct)
+ values(pg_temp.v('manager1')::uuid,pg_temp.v('branch')::uuid,'Manager One','Manager',60000,10),
+       (pg_temp.v('manager2')::uuid,pg_temp.v('branch')::uuid,'Manager Two','Manager',65000,12),
+       (pg_temp.v('finance_only')::uuid,pg_temp.v('branch')::uuid,'Finance Clerk','Accountant',40000,0),
+       (pg_temp.v('other_stylist')::uuid,pg_temp.v('other_branch')::uuid,'Other Stylist','Stylist',25000,10),
+       (pg_temp.v('other_owner')::uuid,pg_temp.v('other_branch')::uuid,'Other Owner','Owner',95000,25);
+insert into employee_roles select id,'manager' from employees where profile_id in (pg_temp.v('manager1')::uuid,pg_temp.v('manager2')::uuid);
+insert into employee_roles select id,'senior_stylist' from employees where profile_id=pg_temp.v('other_stylist')::uuid;
+insert into employee_roles select id,'owner' from employees where profile_id=pg_temp.v('other_owner')::uuid;
+insert into roles values('finance_clerk','Finance Clerk',false) on conflict do nothing;
+insert into role_permissions values('finance_clerk','finance.write') on conflict do nothing;
+insert into employee_roles select id,'finance_clerk' from employees where profile_id=pg_temp.v('finance_only')::uuid;
+insert into fixture_keys select 'owner_id',id::text from employees where profile_id=pg_temp.v('owner')::uuid;
+insert into fixture_keys select 'manager1_id',id::text from employees where profile_id=pg_temp.v('manager1')::uuid;
+insert into fixture_keys select 'manager2_id',id::text from employees where profile_id=pg_temp.v('manager2')::uuid;
+insert into fixture_keys select 'other_stylist_id',id::text from employees where profile_id=pg_temp.v('other_stylist')::uuid;
+insert into fixture_keys select 'other_owner_id',id::text from employees where profile_id=pg_temp.v('other_owner')::uuid;
+set local role authenticated;
+-- 1. Manager salary privacy & cross-branch target verification (RLS + can_view_compensation + salon_view('team'))
+select pg_temp.actor('owner');
+select is((select count(*) from employees where id in (pg_temp.v('owner_id')::uuid,pg_temp.v('manager1_id')::uuid,pg_temp.v('manager2_id')::uuid,pg_temp.v('stylist_id')::uuid)),4::bigint,'Owner sees all branch employees via staff_payroll RLS');
+select ok(private.can_view_compensation(pg_temp.v('manager1_id')::uuid,pg_temp.v('branch')::uuid),'Owner passes can_view_compensation for same-branch manager');
+select ok(not private.can_view_compensation(pg_temp.v('other_stylist_id')::uuid,pg_temp.v('branch')::uuid),'Owner cannot probe other-branch employee by passing own branch_id');
+select ok(not private.can_view_compensation(pg_temp.v('other_stylist_id')::uuid,pg_temp.v('other_branch')::uuid),'Owner cannot view other-branch employee compensation');
+select ok((select (row->>'salary')::numeric=60000 and (row->>'commission_pct')::numeric=10 from jsonb_array_elements(salon_view('team')->'employees') row where row->>'id'=pg_temp.v('manager1_id')),'Owner sees Manager salary and commission in team view');
+select pg_temp.actor('manager1');
+select is((select count(*) from employees where id in (pg_temp.v('owner_id')::uuid,pg_temp.v('manager2_id')::uuid)),0::bigint,'Manager cannot read Owner or other Manager rows via staff_payroll RLS');
+select is((select count(*) from employees where id in (pg_temp.v('manager1_id')::uuid,pg_temp.v('stylist_id')::uuid)),2::bigint,'Manager can read own and regular employee rows via staff_payroll RLS');
+select ok(not private.can_view_compensation(pg_temp.v('other_stylist_id')::uuid,pg_temp.v('branch')::uuid),'Manager cannot probe other-branch regular employee with own branch_id');
+select ok(not private.can_view_compensation(pg_temp.v('other_owner_id')::uuid,pg_temp.v('branch')::uuid),'Manager cannot probe other-branch privileged employee with own branch_id');
+select ok(not private.can_view_compensation(pg_temp.v('owner_id')::uuid,pg_temp.v('branch')::uuid),'Manager fails can_view_compensation for same-branch Owner');
+select ok(private.can_view_compensation(pg_temp.v('manager1_id')::uuid,pg_temp.v('branch')::uuid),'Manager passes can_view_compensation for self');
+select ok(private.can_view_compensation(pg_temp.v('stylist_id')::uuid,pg_temp.v('branch')::uuid),'Manager passes can_view_compensation for same-branch regular employee');
+select ok((select (row->>'salary') is null and (row->>'commission_pct') is null from jsonb_array_elements(salon_view('team')->'employees') row where row->>'id'=pg_temp.v('owner_id')),'Manager cannot see Owner salary or commission in team view');
+select ok((select (row->>'salary') is null and (row->>'commission_pct') is null from jsonb_array_elements(salon_view('team')->'employees') row where row->>'id'=pg_temp.v('manager2_id')),'Manager cannot see another Manager salary or commission in team view');
+select ok((select (row->>'salary')::numeric=60000 and (row->>'commission_pct')::numeric=10 from jsonb_array_elements(salon_view('team')->'employees') row where row->>'id'=pg_temp.v('manager1_id')),'Manager can see own salary and commission in team view');
+select ok((select (row->>'salary')::numeric=30000 and (row->>'commission_pct')::numeric=15 from jsonb_array_elements(salon_view('team')->'employees') row where row->>'id'=pg_temp.v('stylist_id')),'Manager can see regular employee salary and commission in team view');
+select pg_temp.actor('stylist');
+select is((select count(*) from employees),0::bigint,'Regular employee without salary.self cannot read employees via staff_payroll RLS');
+select ok(not private.can_view_compensation(pg_temp.v('stylist_id')::uuid,pg_temp.v('branch')::uuid),'Regular employee without salary.self fails can_view_compensation for self');
+select ok(pg_temp.rejected($q$select salon_view('team')$q$),'Regular employee cannot call team view');
+select pg_temp.actor('owner');
+select salon_command('permission','{"role":"senior_stylist","permission":"salary.self","enabled":true}',gen_random_uuid());
+select pg_temp.actor('stylist');
+select ok(private.can_view_compensation(pg_temp.v('stylist_id')::uuid,pg_temp.v('branch')::uuid),'Regular employee with salary.self passes can_view_compensation for self');
+select is((select count(*) from employees),1::bigint,'Regular employee with salary.self sees only own row via staff_payroll RLS');
+select ok(not private.can_view_compensation(pg_temp.v('owner_id')::uuid,pg_temp.v('branch')::uuid),'Regular employee with salary.self still cannot view Owner compensation');
+-- 2. Finance-only payroll_roster access without staff.manage or salary exposure
+select pg_temp.actor('finance_only');
+select ok(pg_temp.rejected($q$select salon_view('team')$q$),'Finance-only role cannot access staff.manage team view');
+select ok(jsonb_array_length(salon_view('payroll_roster')->'employees')>=4,'Finance-only role can load payroll_roster');
+select ok((select bool_and((row->'salary') is null and (row->'commission_pct') is null and (row->'phone') is null and (row->'email') is null) from jsonb_array_elements(salon_view('payroll_roster')->'employees') row),'payroll_roster omits salary, commission, phone, and email');
+-- 3. Schedule removal & edit protection for future, in-progress, completed, cancelled, same-day, and midnight-crossing appointments
+reset role;
+insert into fixture_keys values('sched_day',extract(isodow from ((now()-interval '15 minutes') at time zone 'UTC')::date)::text);
+delete from employee_schedules where employee_id=pg_temp.v('stylist_id')::uuid and weekday=pg_temp.v('sched_day')::int;
+insert into employee_schedules(employee_id,weekday,opens,closes) values(pg_temp.v('stylist_id')::uuid,pg_temp.v('sched_day')::int,'00:00','23:59');
+-- Future overlapping confirmed appointment blocks schedule_clear
+insert into fixture_keys values('sched_future',gen_random_uuid()::text);
+insert into appointments(id,branch_id,customer_id,employee_id,starts_at,ends_at,status,snapshot,total)
+ values(pg_temp.v('sched_future')::uuid,pg_temp.v('branch')::uuid,(select id from customers where profile_id=pg_temp.v('bob')::uuid),pg_temp.v('stylist_id')::uuid,
+  date_trunc('day',(now()-interval '15 minutes') at time zone 'UTC') at time zone 'UTC' + interval '7 days 10 hours',
+  date_trunc('day',(now()-interval '15 minutes') at time zone 'UTC') at time zone 'UTC' + interval '7 days 11 hours',
+  'confirmed','{}'::jsonb,500);
+set local role authenticated;
+select pg_temp.actor('owner');
+-- Normal same-day schedule edit covering existing 10:00-11:00 visit succeeds
+select salon_command('schedule',jsonb_build_object('employee_id',pg_temp.v('stylist_id'),'weekday',pg_temp.v('sched_day')::int,'opens','09:00','closes','18:00'),gen_random_uuid());
+-- Narrowing same-day shift to exclude 10:00-11:00 visit is rejected
+select ok(pg_temp.rejected(format('select salon_command(''schedule'',%L::jsonb,gen_random_uuid())',jsonb_build_object('employee_id',pg_temp.v('stylist_id'),'weekday',pg_temp.v('sched_day')::int,'opens','11:00','closes','18:00')::text)),'schedule rejects narrowing shift past same-day active appointment');
+-- Restoring wide shift for in-progress test
+select salon_command('schedule',jsonb_build_object('employee_id',pg_temp.v('stylist_id'),'weekday',pg_temp.v('sched_day')::int,'opens','00:00','closes','23:59'),gen_random_uuid());
+select ok(pg_temp.rejected(format('select salon_command(''schedule_clear'',%L::jsonb,gen_random_uuid())',jsonb_build_object('employee_id',pg_temp.v('stylist_id'),'weekday',pg_temp.v('sched_day')::int)::text)),'schedule_clear blocks removing shift with future overlapping appointment');
+-- Cancelling future appointment unblocks shift removal
+reset role;
+update appointments set status='cancelled' where id=pg_temp.v('sched_future')::uuid;
+-- In-progress overlapping appointment (started, not yet ended) blocks schedule_clear
+insert into fixture_keys values('sched_inprog',gen_random_uuid()::text);
+insert into appointments(id,branch_id,customer_id,employee_id,starts_at,ends_at,status,snapshot,total)
+ values(pg_temp.v('sched_inprog')::uuid,pg_temp.v('branch')::uuid,(select id from customers where profile_id=pg_temp.v('bob')::uuid),pg_temp.v('stylist_id')::uuid,
+  now()-interval '15 minutes',now()+interval '30 minutes','in_progress','{}'::jsonb,500);
+set local role authenticated;
+select pg_temp.actor('owner');
+select ok(pg_temp.rejected(format('select salon_command(''schedule_clear'',%L::jsonb,gen_random_uuid())',jsonb_build_object('employee_id',pg_temp.v('stylist_id'),'weekday',pg_temp.v('sched_day')::int)::text)),'schedule_clear blocks removing shift with in-progress overlapping appointment');
+-- Completing the appointment (even before scheduled ends_at) allows schedule_clear alongside cancelled future visit
+reset role;
+update appointments set status='completed' where id=pg_temp.v('sched_inprog')::uuid;
+set local role authenticated;
+select pg_temp.actor('owner');
+select salon_command('schedule_clear',jsonb_build_object('employee_id',pg_temp.v('stylist_id'),'weekday',pg_temp.v('sched_day')::int),gen_random_uuid());
+-- Midnight-crossing appointment: Monday 23:30 to Tuesday 00:30 UTC
+reset role;
+insert into fixture_keys values('next_monday',(date_trunc('day',now() at time zone 'UTC')::date + ((8 - extract(isodow from (now() at time zone 'UTC')::date)::int) % 7) + 7)::text);
+delete from employee_schedules where employee_id=pg_temp.v('stylist_id')::uuid and weekday in (1,2);
+insert into employee_schedules(employee_id,weekday,opens,closes) values
+ (pg_temp.v('stylist_id')::uuid,1,'22:00','23:59'),
+ (pg_temp.v('stylist_id')::uuid,2,'00:00','08:00');
+insert into fixture_keys values('sched_midnight',gen_random_uuid()::text);
+insert into appointments(id,branch_id,customer_id,employee_id,starts_at,ends_at,status,snapshot,total)
+ values(pg_temp.v('sched_midnight')::uuid,pg_temp.v('branch')::uuid,(select id from customers where profile_id=pg_temp.v('bob')::uuid),pg_temp.v('stylist_id')::uuid,
+  (pg_temp.v('next_monday')::date + time '23:30') at time zone 'UTC',
+  ((pg_temp.v('next_monday')::date + 1) + time '00:30') at time zone 'UTC',
+  'confirmed','{}'::jsonb,500);
+set local role authenticated;
+select pg_temp.actor('owner');
+select ok(pg_temp.rejected(format('select salon_command(''schedule_clear'',%L::jsonb,gen_random_uuid())',jsonb_build_object('employee_id',pg_temp.v('stylist_id'),'weekday',2)::text)),'schedule_clear blocks removing Tuesday shift overlapping Monday 23:30-Tuesday 00:30 appointment');
+select ok(pg_temp.rejected(format('select salon_command(''schedule'',%L::jsonb,gen_random_uuid())',jsonb_build_object('employee_id',pg_temp.v('stylist_id'),'weekday',1,'opens','22:00','closes','23:59')::text)),'schedule rejects Monday shift closing before midnight-crossing appointment end');
+-- 4. CRM contact consistency & preferred_stylist blank normalization across profile, Auth signup, and Auth email/phone sync
+select pg_temp.actor('bob');
+select ok(pg_temp.rejected($q$select salon_command('profile','{"phone":"+880 1711-111111"}',gen_random_uuid())$q$),'Customer profile update rejects duplicate phone matching CRM customer');
+select salon_command('profile',jsonb_build_object('preferred_stylist',pg_temp.v('stylist_id')),gen_random_uuid());
+select salon_command('profile','{"preferred_stylist":""}',gen_random_uuid());
+select salon_command('profile','{"preferred_stylist":"   "}',gen_random_uuid());
+select ok(pg_temp.rejected($q$select salon_command('profile','{"preferred_stylist":"not-a-uuid"}',gen_random_uuid())$q$),'Customer profile update rejects invalid non-empty preferred_stylist UUID');
+select ok(pg_temp.rejected(format('select salon_command(''profile'',%L::jsonb,gen_random_uuid())',jsonb_build_object('preferred_stylist',gen_random_uuid())::text)),'Customer profile update rejects unknown preferred_stylist UUID');
+reset role;
+select is((select preferred_stylist from customers where profile_id=pg_temp.v('bob')::uuid),null,'Empty and whitespace-only preferred_stylist values normalize to NULL');
+-- Auth signup with existing flagship CRM customer phone is rejected (no duplicate customer row)
+insert into customers(branch_id,display_name,phone) select id,'Flagship CRM Guest','+8801722222222' from branches where slug='flagship';
+select ok(pg_temp.rejected(format($q$insert into auth.users(id,email,phone,raw_user_meta_data,raw_app_meta_data) values(%L::uuid,%L,'+880 1722-222222','{"full_name":"Dup Signup"}'::jsonb,'{}'::jsonb)$q$,gen_random_uuid(),gen_random_uuid()::text||'@fixture.invalid')),'Auth signup rejects duplicate phone matching existing CRM customer');
+-- Auth email update colliding with a CRM-only customer (not in auth.users) is rejected by sync_auth_contact
+update customers set email='crm-sync@fixture.invalid' where id=pg_temp.v('crm_customer')::uuid;
+select ok(pg_temp.rejected(format($q$update auth.users set email='crm-sync@fixture.invalid' where id=%L::uuid$q$,pg_temp.v('bob'))),'Auth email update rejects duplicate email matching CRM-only customer');
+-- 5. Covering index on refunds(payment_id) exists
+select ok(exists(select 1 from pg_indexes where schemaname='public' and tablename='refunds' and indexname='refunds_payment_id_idx'),'Covering index refunds_payment_id_idx exists on public.refunds');
 select * from finish();
 rollback;

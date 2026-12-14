@@ -130,11 +130,63 @@ class ContractTests(unittest.TestCase):
 
     def test_schedule_clear_enforces_management_and_appointment_guards(self):
         ops = _latest_function_body("private.operations")
+        self.assertIn("when 'schedule' then", ops)
+        schedule_branch = ops.split("when 'schedule' then", 1)[1].split("when 'schedule_clear' then", 1)[0]
+        self.assertIn("generate_series(", schedule_branch)
+        self.assertIn("interval '1 microsecond'", schedule_branch)
+        self.assertIn("<@ tsrange(", schedule_branch)
+        self.assertIn("Move existing visits before changing this shift", schedule_branch)
         self.assertIn("when 'schedule_clear' then", ops)
         clear_branch = ops.split("when 'schedule_clear' then", 1)[1].split("when 'skill' then", 1)[0]
         self.assertIn("e:=private.manage_employee(eid);", clear_branch)
+        self.assertIn("a.branch_id=b", clear_branch)
+        self.assertIn("a.ends_at>now()", clear_branch)
+        self.assertIn("a.status in ('pending','confirmed','checked_in','in_progress')", clear_branch)
+        self.assertIn("generate_series(", clear_branch)
+        self.assertIn("interval '1 microsecond'", clear_branch)
+        self.assertIn("tsrange(", clear_branch)
         self.assertIn("Move existing visits before removing this shift", clear_branch)
         self.assertIn("delete from employee_schedules where employee_id=eid and weekday=(i->>'weekday')::int;", clear_branch)
+
+    def test_manager_salary_privacy_in_rls_and_team_view(self):
+        helper = _latest_function_body("private.can_view_compensation")
+        self.assertIn("from employees e", helper)
+        self.assertIn("where e.id=target_employee and e.branch_id=target_branch", helper)
+        self.assertIn("private.allowed('roles.manage',e.branch_id)", helper)
+        self.assertIn("e.id=private.employee()", helper)
+        self.assertIn("where er.employee_id=e.id and r.privileged", helper)
+        self.assertIn("create policy staff_payroll on public.employees for select to authenticated", SCHEMA)
+        self.assertIn("using (private.can_view_compensation(id,branch_id))", SCHEMA)
+        view_body = _latest_function_body("public.salon_view")
+        team_section = view_body.split("elsif section='team' then", 1)[1].split("elsif section='payroll_roster' then", 1)[0]
+        self.assertNotIn("select e.*,", team_section)
+        self.assertIn("case when private.can_view_compensation(e.id,e.branch_id) then e.salary end as salary", team_section)
+        self.assertIn("case when private.can_view_compensation(e.id,e.branch_id) then e.commission_pct end as commission_pct", team_section)
+
+    def test_payroll_roster_is_finance_only_and_omits_sensitive_fields(self):
+        view_body = _latest_function_body("public.salon_view")
+        roster_section = view_body.split("elsif section='payroll_roster' then", 1)[1].split("elsif section='inventory' then", 1)[0]
+        self.assertIn("perform private.require('finance.write',b);", roster_section)
+        for sensitive in ("salary", "commission_pct", "phone", "email", "profile_id"):
+            self.assertNotIn(sensitive, roster_section)
+        management_kt = (ROOT / "core/src/main/java/studio/laureltrim/presentation/Management.kt").read_text()
+        reports_fn = management_kt.split("@Composable fun Reports()", 1)[1].split("@Composable private fun Chart(", 1)[0]
+        self.assertIn('Remote("payroll_roster")', reports_fn)
+        self.assertNotIn('Remote("team")', reports_fn)
+
+    def test_crm_contact_dedup_covers_profile_signup_and_auth_sync(self):
+        account_body = _latest_function_body("private.account")
+        self.assertIn("private.customer_contact_exists(b,phone_input,null,c)", account_body)
+        self.assertIn("stylist_input:=nullif(trim(i->>'preferred_stylist'),'')", account_body)
+        self.assertNotIn("(i->>'preferred_stylist')::uuid", account_body)
+        signup_body = _latest_function_body("private.signup")
+        self.assertIn("private.customer_contact_exists(b,phone_input,email_input,null)", signup_body)
+        sync_body = _latest_function_body("private.sync_auth_contact")
+        self.assertIn("private.customer_contact_exists(b,phone_input,null,c)", sync_body)
+        self.assertIn("private.customer_contact_exists(b,null,email_input,c)", sync_body)
+
+    def test_refunds_payment_id_index_exists(self):
+        self.assertIn("create index if not exists refunds_payment_id_idx on public.refunds(payment_id)", SCHEMA)
 
     def test_both_apps_reference_the_same_library_and_distinct_packages(self):
         for folder, target in [("app","customer"),("apps/management","management")]:
