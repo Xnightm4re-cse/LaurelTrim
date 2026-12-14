@@ -74,3 +74,4 @@ The phase report records the executed checks, external dependencies and outstand
 - [Database migrations](supabase/migrations)
 - [Integration tests](supabase/tests)
 # LaurelTrim
+# LaurelTrim
