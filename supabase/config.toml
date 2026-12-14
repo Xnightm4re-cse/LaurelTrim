@@ -7,11 +7,11 @@ extra_search_path = ["public", "extensions"]
 max_rows = 1000
 
 [db]
-major_version = 15
+major_version = 17
 
 [auth]
 enabled = true
-enable_signup = true
+enable_signup = false
 minimum_password_length = 10
 
 [functions.staff]

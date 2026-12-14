@@ -134,7 +134,8 @@ class ContractTests(unittest.TestCase):
         schedule_branch = ops.split("when 'schedule' then", 1)[1].split("when 'schedule_clear' then", 1)[0]
         self.assertIn("generate_series(", schedule_branch)
         self.assertIn("interval '1 microsecond'", schedule_branch)
-        self.assertIn("<@ tsrange(", schedule_branch)
+        self.assertIn("::timestamp", schedule_branch)
+        self.assertIn("<@ tstzrange(", schedule_branch)
         self.assertIn("Move existing visits before changing this shift", schedule_branch)
         self.assertIn("when 'schedule_clear' then", ops)
         clear_branch = ops.split("when 'schedule_clear' then", 1)[1].split("when 'skill' then", 1)[0]
@@ -144,7 +145,8 @@ class ContractTests(unittest.TestCase):
         self.assertIn("a.status in ('pending','confirmed','checked_in','in_progress')", clear_branch)
         self.assertIn("generate_series(", clear_branch)
         self.assertIn("interval '1 microsecond'", clear_branch)
-        self.assertIn("tsrange(", clear_branch)
+        self.assertIn("::timestamp", clear_branch)
+        self.assertIn("tstzrange(", clear_branch)
         self.assertIn("Move existing visits before removing this shift", clear_branch)
         self.assertIn("delete from employee_schedules where employee_id=eid and weekday=(i->>'weekday')::int;", clear_branch)
 

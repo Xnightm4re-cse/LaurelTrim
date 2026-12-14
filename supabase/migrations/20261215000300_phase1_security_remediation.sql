@@ -231,15 +231,15 @@ begin
   perform private.must(not exists(
    select 1 from appointments a join branches br on br.id=b
    cross join lateral generate_series(
-    (a.starts_at at time zone br.timezone)::date,
-    ((a.ends_at - interval '1 microsecond') at time zone br.timezone)::date,
+    ((a.starts_at at time zone br.timezone)::date)::timestamp,
+    (((a.ends_at - interval '1 microsecond') at time zone br.timezone)::date)::timestamp,
     interval '1 day'
    ) d(local_day)
    where a.branch_id=b and a.employee_id=eid and a.ends_at>now() and a.status in ('pending','confirmed','checked_in','in_progress')
-    and extract(isodow from d.local_day)=(i->>'weekday')::int
+    and extract(isodow from d.local_day::date)=(i->>'weekday')::int
     and not (
-     tsrange(a.starts_at at time zone br.timezone,a.ends_at at time zone br.timezone,'[)')
-     <@ tsrange(d.local_day::date+(i->>'opens')::time,d.local_day::date+(i->>'closes')::time,'[)')
+     tstzrange(a.starts_at,a.ends_at,'[)')
+     <@ tstzrange((d.local_day::date+(i->>'opens')::time) at time zone br.timezone,(d.local_day::date+(i->>'closes')::time) at time zone br.timezone,'[)')
     )
   ),'Move existing visits before changing this shift');
   delete from employee_schedules where employee_id=eid and weekday=(i->>'weekday')::int;
@@ -251,14 +251,14 @@ begin
    select 1 from appointments a join branches br on br.id=b
    join employee_schedules w on w.employee_id=eid and w.weekday=(i->>'weekday')::int
    cross join lateral generate_series(
-    (a.starts_at at time zone br.timezone)::date,
-    ((a.ends_at - interval '1 microsecond') at time zone br.timezone)::date,
+    ((a.starts_at at time zone br.timezone)::date)::timestamp,
+    (((a.ends_at - interval '1 microsecond') at time zone br.timezone)::date)::timestamp,
     interval '1 day'
    ) d(local_day)
    where a.branch_id=b and a.employee_id=eid and a.ends_at>now() and a.status in ('pending','confirmed','checked_in','in_progress')
-    and extract(isodow from d.local_day)=w.weekday
-    and tsrange(a.starts_at at time zone br.timezone,a.ends_at at time zone br.timezone,'[)')
-     && tsrange(d.local_day::date+w.opens,d.local_day::date+w.closes,'[)')
+    and extract(isodow from d.local_day::date)=w.weekday
+    and tstzrange(a.starts_at,a.ends_at,'[)')
+     && tstzrange((d.local_day::date+w.opens) at time zone br.timezone,(d.local_day::date+w.closes) at time zone br.timezone,'[)')
   ),'Move existing visits before removing this shift');
   delete from employee_schedules where employee_id=eid and weekday=(i->>'weekday')::int;
   perform private.must(found,'No shift configured for this day');
@@ -377,12 +377,12 @@ begin
  when 'profile' then
   perform private.must(c is not null,'Customer account required');
   stylist_input:=nullif(trim(i->>'preferred_stylist'),'');
-  perform private.must(
-   stylist_input is null
-   or (stylist_input ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-    and exists(select from employees where id=stylist_input::uuid and branch_id=b and active)),
-   'Unknown stylist'
-  );
+  if stylist_input is not null then
+   if stylist_input !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+    perform private.must(false,'Unknown stylist');
+   end if;
+   perform private.must(exists(select from employees where id=stylist_input::uuid and branch_id=b and active),'Unknown stylist');
+  end if;
   if i?'birthday' then
    bday:=nullif(trim(i->>'birthday'),'')::date;
    perform private.must(bday is null or bday<=current_date,'Check your date of birth');

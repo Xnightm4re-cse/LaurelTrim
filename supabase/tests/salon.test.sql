@@ -244,15 +244,16 @@ select ok(jsonb_array_length(salon_view('payroll_roster')->'employees')>=4,'Fina
 select ok((select bool_and((row->'salary') is null and (row->'commission_pct') is null and (row->'phone') is null and (row->'email') is null) from jsonb_array_elements(salon_view('payroll_roster')->'employees') row),'payroll_roster omits salary, commission, phone, and email');
 -- 3. Schedule removal & edit protection for future, in-progress, completed, cancelled, same-day, and midnight-crossing appointments
 reset role;
-insert into fixture_keys values('sched_day',extract(isodow from ((now()-interval '15 minutes') at time zone 'UTC')::date)::text);
+-- Anchor sched_day to UTC today so [now()-15m, now()+30m) overlaps [00:00, 23:59) at every second of the UTC day (including 00:00-00:15 UTC)
+insert into fixture_keys values('sched_day',extract(isodow from (now() at time zone 'UTC')::date)::text);
 delete from employee_schedules where employee_id=pg_temp.v('stylist_id')::uuid and weekday=pg_temp.v('sched_day')::int;
 insert into employee_schedules(employee_id,weekday,opens,closes) values(pg_temp.v('stylist_id')::uuid,pg_temp.v('sched_day')::int,'00:00','23:59');
 -- Future overlapping confirmed appointment blocks schedule_clear
 insert into fixture_keys values('sched_future',gen_random_uuid()::text);
 insert into appointments(id,branch_id,customer_id,employee_id,starts_at,ends_at,status,snapshot,total)
  values(pg_temp.v('sched_future')::uuid,pg_temp.v('branch')::uuid,(select id from customers where profile_id=pg_temp.v('bob')::uuid),pg_temp.v('stylist_id')::uuid,
-  date_trunc('day',(now()-interval '15 minutes') at time zone 'UTC') at time zone 'UTC' + interval '7 days 10 hours',
-  date_trunc('day',(now()-interval '15 minutes') at time zone 'UTC') at time zone 'UTC' + interval '7 days 11 hours',
+  date_trunc('day',now() at time zone 'UTC') at time zone 'UTC' + interval '7 days 10 hours',
+  date_trunc('day',now() at time zone 'UTC') at time zone 'UTC' + interval '7 days 11 hours',
   'confirmed','{}'::jsonb,500);
 set local role authenticated;
 select pg_temp.actor('owner');
