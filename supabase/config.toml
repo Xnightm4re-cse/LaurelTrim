@@ -1,0 +1,27 @@
+project_id = "laurel-trim"
+
+[api]
+enabled = true
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+major_version = 15
+
+[auth]
+enabled = true
+enable_signup = true
+minimum_password_length = 10
+
+[functions.staff]
+verify_jwt = false
+
+[functions.checkout]
+verify_jwt = false
+
+[functions.payment-callback]
+verify_jwt = false
+
+[functions.dispatch]
+verify_jwt = false
