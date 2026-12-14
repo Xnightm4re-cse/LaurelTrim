@@ -7,7 +7,35 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATIONS = sorted((ROOT / "supabase/migrations").glob("*.sql"))
 SCHEMA = "\n".join(file.read_text() for file in MIGRATIONS)
-FUNCTION = re.compile(r"create function ((?:public|private)\.\w+)\(([^)]*)\)(.*?)\bas \$\$", re.I | re.S)
+FUNCTION = re.compile(
+    r"create(?:\s+or\s+replace)?\s+function\s+((?:public|private)\.\w+)\(([^)]*)\)(.*?)\bas\s+\$\$",
+    re.I | re.S,
+)
+FUNCTION_BODY = re.compile(
+    r"create(?:\s+or\s+replace)?\s+function\s+((?:public|private)\.\w+)\(([^)]*)\)(.*?)\bas\s+\$\$(.*?)\$\$",
+    re.I | re.S,
+)
+
+
+def _arg_types(arg_list: str) -> tuple[str, ...]:
+    if not arg_list.strip():
+        return ()
+    types = []
+    for raw in arg_list.split(","):
+        cleaned = re.split(r"\bdefault\b", raw.strip(), maxsplit=1, flags=re.I)[0].strip()
+        parts = cleaned.split()
+        # Strip optional parameter mode (IN/OUT/INOUT) and parameter name, keeping the SQL type.
+        if parts and parts[0].lower() in {"in", "out", "inout"}:
+            parts = parts[1:]
+        types.append((parts[-1] if len(parts) > 1 else parts[0]).lower())
+    return tuple(types)
+
+
+def _latest_function_body(name: str) -> str:
+    matches = [body for fn, _, _, body in FUNCTION_BODY.findall(SCHEMA) if fn.lower() == name.lower()]
+    if not matches:
+        raise AssertionError(f"Function not found: {name}")
+    return matches[-1]
 
 
 class ContractTests(unittest.TestCase):
@@ -19,16 +47,28 @@ class ContractTests(unittest.TestCase):
         self.assertFalse(calls - funcs, calls - funcs)
 
     def test_definers_pin_their_search_path(self):
-        for name, _, declaration in FUNCTION.findall(SCHEMA):
-            if "security definer" in declaration:
-                self.assertRegex(declaration, r"set search_path=(?:public|pg_catalog),pg_temp", name)
-
-    def test_new_functions_revoke_public_execute_in_their_own_migration(self):
         for file in MIGRATIONS:
             sql = file.read_text()
-            revoked = "\n".join(re.findall(r"revoke execute on function\b([^;]*?)\sfrom public,\s*anon,\s*authenticated;", sql, re.I | re.S))
-            for name, _, _ in FUNCTION.findall(sql):
-                self.assertIn(name + "(", revoked, file.name + " " + name)
+            for name, _, declaration in FUNCTION.findall(sql):
+                if "security definer" in declaration.lower():
+                    self.assertRegex(
+                        declaration,
+                        r"set\s+search_path\s*=\s*(?:public|pg_catalog)\s*,\s*pg_temp",
+                        f"{file.name}: {name}",
+                    )
+
+    def test_new_functions_revoke_public_execute_in_their_own_migration(self):
+        seen_signatures = set()
+        for file in MIGRATIONS:
+            sql = file.read_text()
+            revoked = "\n".join(
+                re.findall(r"revoke execute on function\b([^;]*?)\sfrom public,\s*anon,\s*authenticated;", sql, re.I | re.S)
+            )
+            for name, args, _ in FUNCTION.findall(sql):
+                sig = (name.lower(), _arg_types(args))
+                if sig not in seen_signatures:
+                    self.assertIn(name + "(", revoked, file.name + " " + name)
+                    seen_signatures.add(sig)
 
     def test_clients_can_only_execute_their_designated_public_rpcs(self):
         granted = set()
@@ -51,6 +91,50 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(tables,set(re.findall(r"'(\w+)'",closed)))
         self.assertIn("alter table public.%I enable row level security", initial)
         self.assertIn("alter table public.salon_changes enable row level security", SCHEMA)
+
+    def test_customer_image_access_requires_staff_permissions(self):
+        body = _latest_function_body("private.image_access")
+        customer_branch = body.split("if parts[1]='customer'", 1)[1]
+        self.assertNotIn("not writing or", customer_branch)
+        self.assertIn("if writing then return private.allowed('crm.manage',private.branch())", customer_branch)
+        self.assertIn("private.allowed('crm.manage',private.branch()) or private.allowed('schedule.manage',private.branch())", customer_branch)
+
+    def test_crm_operations_normalize_blanks_and_check_profile_duplicates(self):
+        helper = _latest_function_body("private.customer_contact_exists")
+        self.assertIn("left join profiles pr on pr.id=u.profile_id", helper)
+        self.assertIn("private.normalize_phone(u.phone)=phone_norm", helper)
+        self.assertIn("private.normalize_phone(pr.phone)=phone_norm", helper)
+        ops = _latest_function_body("private.operations")
+        for branch_marker in ("when 'customer_create' then", "when 'customer_edit' then", "when 'walk_in' then"):
+            self.assertIn(branch_marker, ops)
+        self.assertGreaterEqual(ops.count("private.customer_contact_exists("), 4)
+        self.assertIn("email=case when i?'email' then email_input else email end", ops)
+        self.assertIn("phone=case when i?'phone' then case when phone_norm is not null then phone_input else null end else phone end", ops)
+
+    def test_people_view_gates_pii_and_computes_net_revenue_spending(self):
+        body = _latest_function_body("public.salon_view")
+        people = body.split("elsif section='people' then", 1)[1].split("elsif section='team' then", 1)[0]
+        for field in ("u.birthday", "u.billing_address", "u.billing_city", "u.preferences", "l.points"):
+            self.assertIn(f"case when private.allowed('crm.manage',b) then {field} end", people)
+        self.assertIn("from private.revenue_events e join payments pay on pay.id=e.payment_id", people)
+        self.assertIn("pay.gift_card_id is null", people)
+        self.assertNotIn("sum(a.total)", people)
+
+    def test_customers_have_audit_and_realtime_triggers(self):
+        self.assertIn("create trigger audit_customers after insert or update or delete on public.customers", SCHEMA)
+        self.assertIn("create trigger salon_changes after insert or update or delete on public.customers", SCHEMA)
+        change_event = _latest_function_body("private.change_event")
+        self.assertIn("when tg_table_name='customers' then", change_event)
+        self.assertIn("perform private.invalidate_team(b,'crm.manage')", change_event)
+        self.assertIn("perform private.invalidate_team(b,'schedule.manage')", change_event)
+
+    def test_schedule_clear_enforces_management_and_appointment_guards(self):
+        ops = _latest_function_body("private.operations")
+        self.assertIn("when 'schedule_clear' then", ops)
+        clear_branch = ops.split("when 'schedule_clear' then", 1)[1].split("when 'skill' then", 1)[0]
+        self.assertIn("e:=private.manage_employee(eid);", clear_branch)
+        self.assertIn("Move existing visits before removing this shift", clear_branch)
+        self.assertIn("delete from employee_schedules where employee_id=eid and weekday=(i->>'weekday')::int;", clear_branch)
 
     def test_both_apps_reference_the_same_library_and_distinct_packages(self):
         for folder, target in [("app","customer"),("apps/management","management")]:

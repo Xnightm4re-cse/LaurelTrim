@@ -16,6 +16,8 @@ class AppointmentsTest {
     private class Gateway(val quote: AppointmentQuote) : BookingGateway {
         var total: BigDecimal? = null
         var moved = false
+        var priceCalls = 0
+        var reserveCalls = 0
         var disconnected = false
         var hasShiftOnWeekday = true
         var onLeave = false
@@ -28,6 +30,7 @@ class AppointmentsTest {
         }
 
         override suspend fun price(request: AppointmentRequest): AppointmentQuote {
+            priceCalls++
             if (request.selection.serviceId == "restricted" && quote.tier == "REGULAR") {
                 throw ApiError(400, "This service requires a higher membership tier", "P0001")
             }
@@ -35,6 +38,7 @@ class AppointmentsTest {
         }
 
         override suspend fun reserve(request: AppointmentRequest, expected: BigDecimal): String {
+            reserveCalls++
             total = expected
             return "appointment"
         }
@@ -141,5 +145,43 @@ class AppointmentsTest {
         val gateway = Gateway(quote).apply { disconnected = true }
         assertTrue(runCatching { Appointments(gateway).openings(request) }.exceptionOrNull() is java.io.IOException)
         assertNull(gateway.total)
+    }
+
+    @Test
+    fun staffDeskQuoteRequiresSelectedCustomerBeforeCallingGateway() = runBlocking {
+        val gateway = Gateway(quote)
+        val operations = Appointments(gateway)
+        val nullCustomerError = runCatching { operations.price(request.copy(customerId = null), staffDesk = true) }.exceptionOrNull()
+        val blankCustomerError = runCatching { operations.price(request.copy(customerId = "   "), staffDesk = true) }.exceptionOrNull()
+        assertEquals("Choose a customer before requesting a quote", nullCustomerError?.message)
+        assertEquals("Choose a customer before requesting a quote", blankCustomerError?.message)
+        assertEquals(0, gateway.priceCalls)
+    }
+
+    @Test
+    fun staffDeskConfirmAndRescheduleRequireSelectedCustomerBeforeCallingGateway() = runBlocking {
+        val gateway = Gateway(quote)
+        val operations = Appointments(gateway)
+        val bookError = runCatching { operations.confirm(request.copy(customerId = null), quote, staffDesk = true) }.exceptionOrNull()
+        val rescheduleError = runCatching {
+            operations.confirm(request.copy(customerId = "", appointmentId = "visit-1"), null, staffDesk = true)
+        }.exceptionOrNull()
+        assertEquals("Choose a customer for this booking", bookError?.message)
+        assertEquals("Choose a customer for this booking", rescheduleError?.message)
+        assertEquals(0, gateway.reserveCalls)
+        assertFalse(gateway.moved)
+    }
+
+    @Test
+    fun staffDeskBookingSucceedsOnceCustomerOrWalkInIsSelected() = runBlocking {
+        val gateway = Gateway(quote)
+        val operations = Appointments(gateway)
+        val staffRequest = request.copy(customerId = "cust-walkin-1")
+        val priced = operations.price(staffRequest, staffDesk = true)
+        val id = operations.confirm(staffRequest, priced, staffDesk = true)
+        assertEquals("appointment", id)
+        assertEquals(1, gateway.priceCalls)
+        assertEquals(1, gateway.reserveCalls)
+        assertEquals(BigDecimal("752.75"), gateway.total)
     }
 }

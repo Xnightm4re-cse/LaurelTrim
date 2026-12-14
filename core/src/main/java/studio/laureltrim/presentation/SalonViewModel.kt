@@ -126,10 +126,10 @@ class SalonViewModel @Inject constructor(private val repository: SalonWorkspace,
         return result
     }
     suspend fun slots(request: AppointmentRequest) = appointments.openings(request)
-    suspend fun quote(request: AppointmentRequest) = appointments.price(request)
+    suspend fun quote(request: AppointmentRequest) = appointments.price(request, management)
     fun confirm(request: AppointmentRequest, quote: AppointmentQuote?, done: () -> Unit) {
         val action = if (request.appointmentId == null) "book" else "reschedule"
-        change(action, { obj("id" to appointments.confirm(request, quote), "status" to if (request.approvalRequired) "pending" else "confirmed") }) { done() }
+        change(action, { obj("id" to appointments.confirm(request, quote, management), "status" to if (request.approvalRequired) "pending" else "confirmed") }) { done() }
     }
     fun command(action: String, input: JSONObject, done: (JSONObject) -> Unit = {}) =
         change(action, { repository.command(action, input) }, done)

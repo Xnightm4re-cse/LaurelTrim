@@ -28,10 +28,15 @@ interface BookingGateway {
 
 class Appointments(private val gateway: BookingGateway) {
     suspend fun openings(request: AppointmentRequest) = gateway.openings(request)
-    suspend fun price(request: AppointmentRequest) = gateway.price(request)
 
-    suspend fun confirm(request: AppointmentRequest, quote: AppointmentQuote?): String {
+    suspend fun price(request: AppointmentRequest, staffDesk: Boolean = false): AppointmentQuote {
+        if (staffDesk) require(!request.customerId.isNullOrBlank()) { "Choose a customer before requesting a quote" }
+        return gateway.price(request)
+    }
+
+    suspend fun confirm(request: AppointmentRequest, quote: AppointmentQuote?, staffDesk: Boolean = false): String {
         require(request.selection.start != null) { "Choose an available time" }
+        if (staffDesk) require(!request.customerId.isNullOrBlank()) { "Choose a customer for this booking" }
         if (request.appointmentId != null) return gateway.reschedule(request)
         val total = requireNotNull(quote) { "Review the booking price first" }.total
         require(total.signum() >= 0) { "Invalid quoted price" }

@@ -15,16 +15,17 @@ import org.junit.Test
 @OptIn(ExperimentalTestApi::class)
 class LayoutTest {
     @get:Rule val compose = createComposeRule()
-    private fun dashboardAt(size: DpSize) {
+    private fun dashboardAt(size: DpSize, darkTheme: Boolean = false) {
         compose.setContent {
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(size)) {
-                SalonTheme { Column { Hero("Membership", "Premium", "Your digital membership")
+                SalonTheme(darkTheme = darkTheme) { Column { Hero("Membership", "Premium", "Your digital membership")
                     Panel { Detail("Next appointment", "Service and stylist") } } }
             }
         }
         compose.onNodeWithText("Premium").assertIsDisplayed()
         compose.onNodeWithText("Next appointment").assertIsDisplayed()
     }
-    @Test fun compactPhone() = dashboardAt(DpSize(320.dp, 640.dp))
-    @Test fun tablet() = dashboardAt(DpSize(800.dp, 1024.dp))
+    @Test fun compactPhoneLight() = dashboardAt(DpSize(320.dp, 640.dp), darkTheme = false)
+    @Test fun compactPhoneDark() = dashboardAt(DpSize(320.dp, 640.dp), darkTheme = true)
+    @Test fun tablet() = dashboardAt(DpSize(800.dp, 1024.dp), darkTheme = false)
 }

@@ -33,6 +33,8 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
@@ -54,8 +56,8 @@ private val Bark = AntiqueBronze
 val LocalModel = staticCompositionLocalOf<SalonViewModel> { error("Salon ViewModel required") }
 val LocalScreen = staticCompositionLocalOf<ScreenState> { error("Salon state required") }
 
-@Composable fun SalonTheme(content: @Composable () -> Unit) {
-    val colors = if (isSystemInDarkTheme()) darkColorScheme(
+@Composable fun SalonTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+    val colors = if (darkTheme) darkColorScheme(
         primary = ChampagneGold,
         onPrimary = CharcoalBg,
         secondary = AntiqueBronze,
@@ -191,6 +193,17 @@ fun List<JSONObject>.choices(key:String="name")=map { Choice(it.str("id"),it.str
         },date.year,date.monthValue-1,date.dayOfMonth).show()
     }
 }
+@Composable fun TimeField(title:String,value:String,defaultHour:Int=9,defaultMinute:Int=0,changed:(String)->Unit) {
+    val context=LocalContext.current
+    val initial=runCatching { LocalTime.parse(value.trim()) }.getOrNull()
+    val hour=initial?.hour ?: defaultHour
+    val minute=initial?.minute ?: defaultMinute
+    Action(title+" · "+(if(value.isBlank()) "Choose" else SalonRules.formatShiftTime(value))) {
+        TimePickerDialog(context,{ _,h,m ->
+            changed(String.format(Locale.ROOT,"%02d:%02d",h,m))
+        },hour,minute,true).show()
+    }
+}
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun EditAction(label:String,action:String,fields:List<Field> = emptyList(),extra:JSONObject=obj(),detail:String="",
                             complete:(JSONObject)->Unit={}) {
@@ -205,22 +218,38 @@ fun List<JSONObject>.choices(key:String="name")=map { Choice(it.str("id"),it.str
             Section(label); if(detail.isNotBlank()) Text(detail)
             for(f in fields) {
                 val value=values[f.key].orEmpty(); val set:(String)->Unit={values[f.key]=it}
+                val error=SalonRules.fieldError(f.type,value,f.required)
                 when(f.type) {
                     "choice" -> Select(f.title,f.options,value,set)
                     "bool" -> Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) { Text(f.title,Modifier.weight(1f)); Switch(value=="true",{set(it.toString())}) }
                     "date","instant" -> DateField(f.title,value,f.type=="instant",set)
+                    "time" -> TimeField(f.title,value,if(f.key=="closes") 18 else 9,0,set)
                     "multi" -> { Text(f.title); for(option in f.options) {
                         val selected=value.split(',').filter(String::isNotBlank).toSet()
                         Row(verticalAlignment=Alignment.CenterVertically) { Checkbox(option.value in selected,{check->set((if(check) selected+option.value else selected-option.value).joinToString(","))});Text(option.label) }
                     } }
                     else -> OutlinedTextField(value,set,label={Text(f.title)},singleLine=f.type!="long",modifier=Modifier.fillMaxWidth(),
+                        isError=error!=null,
+                        supportingText=error?.let { msg -> { Text(msg) } },
                         visualTransformation=if(f.type=="password") PasswordVisualTransformation() else VisualTransformation.None,
-                        keyboardOptions=KeyboardOptions(keyboardType=when(f.type) {"number"->KeyboardType.Decimal;"password"->KeyboardType.Password;else->KeyboardType.Text}))
+                        keyboardOptions=KeyboardOptions(keyboardType=when(f.type) {
+                            "number"->KeyboardType.Decimal
+                            "password"->KeyboardType.Password
+                            "phone"->KeyboardType.Phone
+                            "email"->KeyboardType.Email
+                            else->KeyboardType.Text
+                        }))
                 }
             }
+            val hasShiftTimes=fields.any{it.key=="opens" && it.type=="time"} && fields.any{it.key=="closes" && it.type=="time"}
+            val shiftOrderError=if(hasShiftTimes && !values["opens"].isNullOrBlank() && !values["closes"].isNullOrBlank() &&
+                !SalonRules.validShiftWindow(values["opens"].orEmpty(),values["closes"].orEmpty())) "Closing time must be after opening time." else null
+            if(shiftOrderError!=null) Text(shiftOrderError,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
             if(state.message.isNotBlank() && state.message!="Saved") Text(state.message,style=MaterialTheme.typography.bodySmall)
-            val valid=fields.all { (!it.required || values[it.key].orEmpty().isNotBlank()) &&
-                (it.type!="number" || values[it.key].isNullOrBlank() || values[it.key]?.toBigDecimalOrNull()!=null) }
+            val valid=shiftOrderError==null && fields.all {
+                val v=values[it.key].orEmpty()
+                (!it.required || v.isNotBlank()) && SalonRules.fieldError(it.type,v,it.required)==null
+            }
             Primary("Confirm", valid) {
                 val data=JSONObject(extra.toString())
                 for(f in fields) {
@@ -228,7 +257,7 @@ fun List<JSONObject>.choices(key:String="name")=map { Choice(it.str("id"),it.str
                     if(f.type=="multi") data.put(f.key,JSONArray(v.split(',').filter(String::isNotBlank)))
                     else if(f.type=="bool") data.put(f.key,v=="true")
                     else if(v.isNotBlank()) data.put(f.key,if(f.type=="password") v else v.trim())
-                    else if(f.type in listOf("date","instant","choice","number")) data.put(f.key,JSONObject.NULL)
+                    else if(f.type in listOf("date","instant","time","choice","number","phone","email")) data.put(f.key,JSONObject.NULL)
                     else data.put(f.key,"")
                 }
                 model.command(action,data) { open=false;complete(it) }

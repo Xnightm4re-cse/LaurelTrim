@@ -93,10 +93,97 @@ import studio.laureltrim.domain.*
     ),obj("id" to svc?.str("id")))
 }
 
+@Composable private fun CustomerBookingPicker(
+    selectedId: String,
+    selectedLabel: String,
+    onSelect: (String, String) -> Unit
+) {
+    var queryText by rememberSaveable { mutableStateOf("") }
+    var search by rememberSaveable { mutableStateOf("") }
+    var page by rememberSaveable(search) { mutableIntStateOf(0) }
+    var expanded by rememberSaveable { mutableStateOf(selectedId.isBlank()) }
+
+    Panel {
+        if (selectedId.isNotBlank()) {
+            Detail("Customer", selectedLabel.ifBlank { "Selected customer" })
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Action(if (expanded) "Hide customer list" else "Change customer") { expanded = !expanded }
+                Action("Clear") {
+                    onSelect("", "")
+                    expanded = true
+                }
+            }
+        } else {
+            Detail("Customer", "Select an existing customer or add a walk-in before requesting a quote.")
+        }
+
+        EditAction(
+            "Add Walk-in Customer",
+            "walk_in",
+            listOf(
+                Field("name", "Customer Name"),
+                Field("phone", "Phone number", type = "phone", required = false)
+            )
+        ) { created ->
+            val createdId = created.str("id")
+            if (createdId.isNotBlank()) {
+                onSelect(createdId, "Walk-in customer")
+                expanded = false
+            }
+        }
+
+        if (expanded) {
+            OutlinedTextField(
+                value = queryText,
+                onValueChange = { queryText = it },
+                label = { Text("Search customer by name, phone, email or ID") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Action("Search") {
+                    search = queryText.trim()
+                    page = 0
+                }
+                if (search.isNotBlank() || queryText.isNotBlank()) {
+                    Action("Reset") {
+                        queryText = ""
+                        search = ""
+                        page = 0
+                    }
+                }
+            }
+            Remote("people", obj("search" to search, "page" to page)) { peopleData ->
+                val customers = peopleData.rows("customers")
+                if (customers.isEmpty()) {
+                    Empty("No matching customers found.")
+                } else {
+                    customers.forEach { c ->
+                        val cid = c.str("id")
+                        val cname = c.str("display_name")
+                        val meta = listOf(c.str("phone"), c.str("tier")).filter(String::isNotBlank).joinToString(" · ")
+                        val label = if (meta.isNotBlank()) "$cname · $meta" else cname
+                        FilterChip(
+                            selected = selectedId == cid,
+                            onClick = {
+                                onSelect(cid, label)
+                                expanded = false
+                            },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+                Pager(page, customers.size) { page = it }
+            }
+        }
+    }
+}
+
 @Composable fun Booking(initial:String,customer:String,visit:String,done:()->Unit) {
     val s=LocalScreen.current;val model=LocalModel.current
     val moving=visit!="new"; val client=customer.takeUnless{it=="self"}
     var selectedCustomer by rememberSaveable { mutableStateOf("") }
+    var selectedCustomerLabel by rememberSaveable { mutableStateOf("") }
     Section(if(moving) "Move appointment" else "Book an appointment")
     Remote("catalog"){catalog->
         val services=catalog.rows("services").filter {it.optBoolean("active")}
@@ -106,19 +193,16 @@ import studio.laureltrim.domain.*
         var start by rememberSaveable(serviceId,stylist,date){mutableStateOf("")}
         var promoText by rememberSaveable {mutableStateOf("")};var applied by rememberSaveable(serviceId){mutableStateOf("")}
         val service=services.firstOrNull{it.str("id")==serviceId}
-        
+
         if(s.can("schedule.manage") && client==null && !moving) {
-            Remote("people") { peopleData ->
-                val customerOptions = peopleData.rows("customers").map { Choice(it.str("id"), it.str("display_name")) }
-                Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                    Select("Customer", listOf(Choice("", "Choose customer for booking")) + customerOptions, selectedCustomer) {
-                        selectedCustomer = it
-                    }
-                    EditAction("Add Walk-in Customer", "walk_in", listOf(Field("name", "Customer Name"))) { created ->
-                        if(created.str("id").isNotBlank()) selectedCustomer = created.str("id")
-                    }
+            CustomerBookingPicker(
+                selectedId = selectedCustomer,
+                selectedLabel = selectedCustomerLabel,
+                onSelect = { id, label ->
+                    selectedCustomer = id
+                    selectedCustomerLabel = label
                 }
-            }
+            )
         }
 
         if(moving && service!=null) Detail(service.str("name")) else Select("Service",services.choices(),serviceId){serviceId=it}
@@ -129,6 +213,7 @@ import studio.laureltrim.domain.*
         var pending by rememberSaveable { mutableStateOf(false) }
         if(s.can("schedule.manage") && !moving) FilterChip(selected=pending,onClick={pending=!pending},label={Text("Require approval")})
         val effectiveCustomer = client ?: selectedCustomer.ifBlank { null }
+        val needsCustomer = s.can("schedule.manage") && effectiveCustomer == null
         val selection=BookingSelection(serviceId,stylist.ifBlank{null},LocalDate.parse(date),null)
         val query=AppointmentRequest(selection,effectiveCustomer,visit.takeIf{moving},applied,pending)
         Section("Available times")
@@ -151,28 +236,34 @@ import studio.laureltrim.domain.*
                     }}}
                     if(start in times) {
                         if(!moving) {
-                            OutlinedTextField(promoText,{promoText=it},label={Text("Promotional code (optional)")},singleLine=true,modifier=Modifier.fillMaxWidth())
-                            Action("Apply code",promoText.trim()!=applied){applied=promoText.trim()}
-                            key(applied,start) {
-                                val quote by produceState<Load<AppointmentQuote>>(Load.Loading) {
-                                    value=try{Load.Ready(model.quote(query))}catch(e:Exception){if(e is CancellationException) throw e;Load.Failed(model.readable(e))}
+                            if(needsCustomer) {
+                                Panel {
+                                    Detail("Customer required", "Select a customer or add a walk-in above before requesting a quote or confirming this appointment.")
                                 }
-                                when(val q=quote){
-                                    Load.Loading->LinearProgressIndicator()
-                                    is Load.Failed->{ Text(q.message);Action("Clear code"){promoText="";applied=""};Action("Retry quote"){retry++} }
-                                    is Load.Ready->Panel{
-                                        Detail("Your appointment",service.str("name")+" · "+SalonRules.time(start,s.zone))
-                                        Text("Service price · "+SalonRules.money(q.value.listPrice.toPlainString(),s.currency))
-                                        Text(q.value.tier+" discount · "+SalonRules.money(q.value.membershipDiscount.toPlainString(),s.currency))
-                                        Text("Promotion · "+SalonRules.money(q.value.promotionDiscount.toPlainString(),s.currency))
-                                        Money(q.value.total.toPlainString())
-                                        Primary("Confirm appointment",promoText.trim()==applied && (effectiveCustomer!=null || !s.can("schedule.manage"))){
-                                            model.confirm(query.copy(selection=selection.copy(start=Instant.parse(start))),q.value,done)
+                            } else {
+                                OutlinedTextField(promoText,{promoText=it},label={Text("Promotional code (optional)")},singleLine=true,modifier=Modifier.fillMaxWidth())
+                                Action("Apply code",promoText.trim()!=applied){applied=promoText.trim()}
+                                key(effectiveCustomer,applied,start) {
+                                    val quote by produceState<Load<AppointmentQuote>>(Load.Loading) {
+                                        value=try{Load.Ready(model.quote(query))}catch(e:Exception){if(e is CancellationException) throw e;Load.Failed(model.readable(e))}
+                                    }
+                                    when(val q=quote){
+                                        Load.Loading->LinearProgressIndicator()
+                                        is Load.Failed->{ Text(q.message);Action("Clear code"){promoText="";applied=""};Action("Retry quote"){retry++} }
+                                        is Load.Ready->Panel{
+                                            Detail("Your appointment",service.str("name")+" · "+SalonRules.time(start,s.zone))
+                                            Text("Service price · "+SalonRules.money(q.value.listPrice.toPlainString(),s.currency))
+                                            Text(q.value.tier+" discount · "+SalonRules.money(q.value.membershipDiscount.toPlainString(),s.currency))
+                                            Text("Promotion · "+SalonRules.money(q.value.promotionDiscount.toPlainString(),s.currency))
+                                            Money(q.value.total.toPlainString())
+                                            Primary("Confirm appointment",promoText.trim()==applied && !needsCustomer){
+                                                model.confirm(query.copy(selection=selection.copy(start=Instant.parse(start))),q.value,done)
+                                            }
                                         }
                                     }
                                 }
                             }
-                        } else Primary("Confirm new time"){model.confirm(query.copy(selection=selection.copy(start=Instant.parse(start))),null,done)}
+                        } else Primary("Confirm new time", !needsCustomer){model.confirm(query.copy(selection=selection.copy(start=Instant.parse(start))),null,done)}
                     }
                 }
             }
@@ -187,7 +278,7 @@ import studio.laureltrim.domain.*
     if(management && customer==null) {
         DateField("Calendar date",date){date=it}
         Select("View",options("day","week","month"),period){period=it}
-        if(state.can("schedule.manage")) Action("Create appointment or walk-in"){go("people")}
+        if(state.can("schedule.manage")) Action("Create appointment or walk-in"){go("book/any/self/new")}
     }
     val first=LocalDate.parse(date).let{when(period){"week"->it.minusDays((it.dayOfWeek.value-1).toLong());"month"->it.withDayOfMonth(1);else->it}}
     val end=when(period){"week"->first.plusDays(6);"month"->first.plusMonths(1).minusDays(1);else->first}

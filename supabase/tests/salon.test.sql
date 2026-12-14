@@ -140,5 +140,45 @@ select salon_command('leave_decide',jsonb_build_object('id',pg_temp.v('leave'),'
 select pg_temp.actor('alice');
 select is(jsonb_array_length(available_slots(jsonb_build_object('service_id',pg_temp.v('service'),'date',pg_temp.v('date')))),0,'Approved leave removes stylist availability');
 reset role;
+-- Step 3 CRM security, duplicate detection, blank normalization, image access, spending & trigger checks
+insert into fixture_keys values('receptionist',gen_random_uuid()::text);
+insert into auth.users(id,email,raw_user_meta_data,raw_app_meta_data)
+ values(pg_temp.v('receptionist')::uuid,pg_temp.v('receptionist')||'@fixture.invalid','{"full_name":"receptionist"}'::jsonb,'{"salon_staff":true}'::jsonb);
+insert into employees(profile_id,branch_id,display_name,designation) values(pg_temp.v('receptionist')::uuid,pg_temp.v('branch')::uuid,'Receptionist','Receptionist');
+insert into employee_roles select id,'receptionist' from employees where profile_id=pg_temp.v('receptionist')::uuid;
+set local role authenticated;
+select pg_temp.actor('alice');
+select ok(not private.image_access('customer/'||pg_temp.v('branch')||'/photo.jpg',false),'Customer cannot read branch customer photos');
+select ok(not private.image_access('customer/'||pg_temp.v('branch')||'/photo.jpg',true),'Customer cannot upload branch customer photos');
+select pg_temp.actor('stylist');
+select ok(not private.image_access('customer/'||pg_temp.v('branch')||'/photo.jpg',false),'Stylist without CRM or schedule permission cannot read customer photos');
+select pg_temp.actor('receptionist');
+select ok(private.image_access('customer/'||pg_temp.v('branch')||'/photo.jpg',false),'Receptionist with schedule.manage can read customer photos');
+select ok(not private.image_access('customer/'||pg_temp.v('branch')||'/photo.jpg',true),'Receptionist without crm.manage cannot upload customer photos');
+select ok((select (row->>'phone') is null and (row->>'email') is null and (row->>'birthday') is null and (row->>'billing_address') is null and (row->>'total_spending') is null
+ from jsonb_array_elements(salon_view('people',jsonb_build_object('search','alice'))->'customers') row limit 1),
+ 'Receptionist without crm.manage cannot see customer PII or spending in people view');
+select ok(pg_temp.rejected($q$select salon_command('walk_in','{"name":"Dup Walkin","phone":"+880 1700-000000"}',gen_random_uuid())$q$),'Walk-in rejects duplicate phone matching Auth-linked profile');
+insert into fixture_keys values('walkin_blank',salon_command('walk_in','{"name":"Blank Phone Guest","phone":"   "}',gen_random_uuid())->>'id');
+select pg_temp.actor('owner');
+select ok(private.image_access('customer/'||pg_temp.v('branch')||'/photo.jpg',true),'Owner with crm.manage can upload customer photos');
+select ok(pg_temp.rejected($q$select booking_quote(jsonb_build_object('service_id',pg_temp.v('service')))$q$),'Staff booking_quote rejects NULL customer');
+select is((select (row->>'total_spending')::numeric from jsonb_array_elements(salon_view('people',jsonb_build_object('search','alice'))->'customers') row limit 1),1600::numeric,'CRM total_spending reflects net settled payments minus refunds without double-counting gift card purchase');
+select is((select (row->>'total_visits')::int from jsonb_array_elements(salon_view('people',jsonb_build_object('search','alice'))->'customers') row limit 1),1,'CRM total_visits counts completed branch visits');
+select ok(pg_temp.rejected($q$select salon_command('customer_create','{"name":"Dup Phone","phone":"+880 1700-000000"}',gen_random_uuid())$q$),'customer_create rejects formatted duplicate phone matching Auth-linked profile');
+select ok(pg_temp.rejected(format('select salon_command(''customer_create'',%L::jsonb,gen_random_uuid())',jsonb_build_object('name','Dup Email','phone','+8801799999999','email',pg_temp.v('alice')||'@fixture.invalid')::text)),'customer_create rejects duplicate email matching Auth-linked profile');
+insert into fixture_keys values('crm_customer',salon_command('customer_create','{"name":"CRM Guest","phone":"+8801711111111","email":"   ","billing_address":"  ","billing_city":""}',gen_random_uuid())->>'id');
+select ok(pg_temp.rejected($q$select salon_command('walk_in','{"name":"Dup Walkin 2","phone":"+880 1711-111111"}',gen_random_uuid())$q$),'Walk-in rejects duplicate phone matching CRM customer');
+select salon_command('customer_edit',jsonb_build_object('id',pg_temp.v('crm_customer'),'email','crm@fixture.invalid','birthday',''),gen_random_uuid());
+select salon_command('customer_edit',jsonb_build_object('id',pg_temp.v('crm_customer'),'email','   '),gen_random_uuid());
+select ok(pg_temp.rejected(format('select salon_command(''customer_edit'',%L::jsonb,gen_random_uuid())',jsonb_build_object('id',pg_temp.v('crm_customer'),'phone','+8801700000000')::text)),'customer_edit rejects reassigning phone to another customer');
+select salon_command('schedule_clear',jsonb_build_object('employee_id',pg_temp.v('stylist_id'),'weekday',extract(isodow from pg_temp.v('date')::date)::int),gen_random_uuid());
+select ok(pg_temp.rejected(format('select salon_command(''schedule_clear'',%L::jsonb,gen_random_uuid())',jsonb_build_object('employee_id',pg_temp.v('stylist_id'),'weekday',extract(isodow from pg_temp.v('date')::date)::int)::text)),'schedule_clear rejects removing an already-absent shift');
+reset role;
+select is((select phone from customers where id=pg_temp.v('walkin_blank')::uuid),null,'Blank walk-in phone is stored as NULL');
+select ok((select email is null and billing_address is null and billing_city is null from customers where id=pg_temp.v('crm_customer')::uuid),'Blank CRM email and address fields normalize to NULL');
+select ok(exists(select from audit_logs where operation='customers.insert' and record_id=pg_temp.v('crm_customer')),'Customer creation writes an audit log entry');
+select ok(exists(select from audit_logs where operation='customers.update' and record_id=pg_temp.v('crm_customer')),'Customer edit writes an audit log entry');
+select ok(exists(select from salon_changes where audience='account' and recipient=pg_temp.v('owner')::uuid),'Customer change invalidates Realtime channel for CRM staff');
 select * from finish();
 rollback;

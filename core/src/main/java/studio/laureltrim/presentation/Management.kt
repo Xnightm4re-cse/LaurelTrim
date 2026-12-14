@@ -6,13 +6,20 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import java.math.BigDecimal
+import java.time.DayOfWeek
 import java.time.LocalDate
+import java.util.Locale
 import org.json.JSONObject
 import studio.laureltrim.contract.*
 import studio.laureltrim.domain.SalonRules
@@ -103,8 +110,8 @@ import studio.laureltrim.domain.SalonRules
         
         fun customerFields(c:JSONObject = obj()) = listOf(
             Field("name", "Full Name", c.str("display_name")),
-            Field("phone", "Contact Phone", c.str("phone")),
-            Field("email", "Email Address", c.str("email"), required=false),
+            Field("phone", "Contact Phone", c.str("phone"), type="phone"),
+            Field("email", "Email Address", c.str("email"), type="email", required=false),
             Field("birthday", "Date of Birth", c.str("birthday"), type="date", required=false),
             Field("billing_address", "Street Address", c.str("billing_address"), required=false),
             Field("billing_city", "City", c.str("billing_city"), required=false),
@@ -115,7 +122,7 @@ import studio.laureltrim.domain.SalonRules
             if(created.str("id").isNotBlank()) go("book/any/" + created.str("id") + "/new")
         }
     } else if(s.can("schedule.manage")) {
-        EditAction("Add Walk-in Customer", "walk_in", listOf(Field("name", "Customer Name"))){go("book/any/"+it.str("id")+"/new")}
+        EditAction("Add Walk-in Customer", "walk_in", listOf(Field("name", "Customer Name"), Field("phone", "Phone number", type="phone", required = false))){go("book/any/"+it.str("id")+"/new")}
     }
     
     Remote("people", obj("search" to search, "page" to page, "tier" to tierFilter.ifBlank{null}, "inactive_days" to inactivity.ifBlank{null})){d->
@@ -143,8 +150,8 @@ import studio.laureltrim.domain.SalonRules
                 
                 fun customerFields(c:JSONObject) = listOf(
                     Field("name", "Full Name", c.str("display_name")),
-                    Field("phone", "Contact Phone", c.str("phone")),
-                    Field("email", "Email Address", c.str("email"), required=false),
+                    Field("phone", "Contact Phone", c.str("phone"), type="phone"),
+                    Field("email", "Email Address", c.str("email"), type="email", required=false),
                     Field("birthday", "Date of Birth", c.str("birthday"), type="date", required=false),
                     Field("billing_address", "Street Address", c.str("billing_address"), required=false),
                     Field("billing_city", "City", c.str("billing_city"), required=false),
@@ -162,35 +169,115 @@ import studio.laureltrim.domain.SalonRules
 }
 @Composable fun Team(){
     val s=LocalScreen.current;Section("Team directory")
+    val dayChoices=(1..7).map{Choice(it.toString(),DayOfWeek.of(it).name.lowercase(Locale.ROOT).replaceFirstChar{c->c.titlecase(Locale.ROOT)})}
     Remote("team"){d->
         val roles=d.rows("roles").filter{it.str("code")!="owner" && (!it.optBoolean("privileged") || s.can("roles.manage"))}.map{Choice(it.str("code"),it.str("title"))}
-        EditAction("Add employee","staff_create",listOf(Field("name","Full name"),Field("email","Contact email",required=false),Field("phone","Phone",required=false),
+        EditAction("Add employee","staff_create",listOf(Field("name","Full name"),Field("email","Contact email",type="email",required=false),Field("phone","Phone",type="phone",required=false),
             Field("designation","Designation"),Field("role","Role",type="choice",options=roles),Field("password","Initial password (10–128 characters)",type="password"),
             Field("salary","Salary","0","number"),Field("commission_pct","Commission %","0","number")))
         val team=d.rows("employees")
-        team.forEach{e->key(e.str("id")){Panel {
-            val id=e.str("id");Photo(e.str("photo_path"),e.str("display_name"))
-            Detail(e.str("display_name"),e.str("employee_code")+" · "+e.str("designation")+" · "+if(e.optBoolean("active")) "Active" else "Inactive")
-            Text(listOf(e.str("phone"),e.str("email")).filter(String::isNotBlank).joinToString(" · "))
-            Text("Joined "+e.str("joined")+" · "+SalonRules.label(e.str("role")));Text("Salary · "+SalonRules.money(e.str("salary"),s.currency)+" · "+e.str("commission_pct")+"% commission")
-            if(e.strings("skills").isNotEmpty()) Text(e.strings("skills").joinToString())
-            val canEdit=e.str("role") !in listOf("owner","manager") || s.can("roles.manage")
-            if(canEdit){
-                EditAction("Edit employee","staff_edit",listOf(Field("name","Name",e.str("display_name")),Field("designation","Designation",e.str("designation")),
-                    Field("phone","Phone",e.str("phone"),required=false),Field("salary","Salary",e.str("salary"),"number"),Field("commission_pct","Commission %",e.str("commission_pct"),"number"),
-                    Field("active","Active",e.optBoolean("active").toString(),"bool")),obj("id" to id))
-                if(e.str("role")!="owner") EditAction("Assign role","role_assign",listOf(Field("role","Role",e.str("role"),"choice",roles)),obj("id" to id))
-                EditAction("Reset credentials","staff_reset",listOf(Field("password","New password (10–128 characters)",type="password")),obj("id" to id))
-                EditAction("Set weekly shift","schedule",listOf(Field("weekday","Day",type="choice",options=(1..7).map{Choice(it.toString(),java.time.DayOfWeek.of(it).name.lowercase())}),
-                    Field("opens","Opening time (HH:mm)"),Field("closes","Closing time (HH:mm)")),obj("employee_id" to id))
-                EditAction("Assign skill","skill",listOf(Field("name","Skill name")),obj("employee_id" to id));PhotoButton("team","staff_edit",id)
-            }
-        }}}
+        Remote("shift"){shiftData->
+            val schedulesByEmployee=shiftData.rows("schedules").groupBy{it.str("employee_id")}
+            team.forEach{e->key(e.str("id")){Panel {
+                val id=e.str("id");Photo(e.str("photo_path"),e.str("display_name"))
+                Detail(e.str("display_name"),e.str("employee_code")+" · "+e.str("designation")+" · "+if(e.optBoolean("active")) "Active" else "Inactive")
+                Text(listOf(e.str("phone"),e.str("email")).filter(String::isNotBlank).joinToString(" · "))
+                Text("Joined "+e.str("joined")+" · "+SalonRules.label(e.str("role")));Text("Salary · "+SalonRules.money(e.str("salary"),s.currency)+" · "+e.str("commission_pct")+"% commission")
+                if(e.strings("skills").isNotEmpty()) Text(e.strings("skills").joinToString())
+                val empSchedules=schedulesByEmployee[id].orEmpty().sortedWith(compareBy<JSONObject>{it.optInt("weekday")}.thenBy{it.str("opens")})
+                Text("Weekly schedule",style=MaterialTheme.typography.labelLarge)
+                if(empSchedules.isEmpty()) {
+                    Text("No weekly shifts configured (unavailable for booking)",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    empSchedules.forEach{w->
+                        val dayName=DayOfWeek.of(w.optInt("weekday")).name.lowercase(Locale.ROOT).replaceFirstChar{c->c.titlecase(Locale.ROOT)}
+                        Text(dayName+" · "+SalonRules.formatShiftTime(w.str("opens"))+" – "+SalonRules.formatShiftTime(w.str("closes")),style=MaterialTheme.typography.bodySmall)
+                    }
+                }
+                val canEdit=e.str("role") !in listOf("owner","manager") || s.can("roles.manage")
+                if(canEdit){
+                    EditAction("Edit employee","staff_edit",listOf(Field("name","Name",e.str("display_name")),Field("designation","Designation",e.str("designation")),
+                        Field("phone","Phone",e.str("phone"),type="phone",required=false),Field("salary","Salary",e.str("salary"),"number"),Field("commission_pct","Commission %",e.str("commission_pct"),"number"),
+                        Field("active","Active",e.optBoolean("active").toString(),"bool")),obj("id" to id))
+                    if(e.str("role")!="owner") EditAction("Assign role","role_assign",listOf(Field("role","Role",e.str("role"),"choice",roles)),obj("id" to id))
+                    EditAction("Reset credentials","staff_reset",listOf(Field("password","New password (10–128 characters)",type="password")),obj("id" to id))
+                    EditAction("Set weekly shift","schedule",listOf(Field("weekday","Day",type="choice",options=dayChoices),
+                        Field("opens","Opening time",type="time"),Field("closes","Closing time",type="time")),obj("employee_id" to id))
+                    if(empSchedules.isNotEmpty()) {
+                        val removableDays=empSchedules.map{it.optInt("weekday")}.distinct().sorted().map{day->
+                            Choice(day.toString(),DayOfWeek.of(day).name.lowercase(Locale.ROOT).replaceFirstChar{c->c.titlecase(Locale.ROOT)})
+                        }
+                        EditAction("Remove weekday shift","schedule_clear",listOf(Field("weekday","Day to remove",type="choice",options=removableDays)),obj("employee_id" to id),
+                            detail="Removes the configured shift for this weekday. Upcoming visits on that day must be moved first.")
+                    }
+                    EditAction("Assign skill","skill",listOf(Field("name","Skill name")),obj("employee_id" to id));PhotoButton("team","staff_edit",id)
+                }
+            }}}
+        }
         if(s.can("roles.manage")){
             Section("Role permissions")
             d.rows("roles").forEach{r->Detail(r.str("title"),d.rows("permissions").filter{it.str("role_code")==r.str("code")}.joinToString{it.str("permission")})}
             EditAction("Configure employee permission","permission",listOf(Field("role","Role",type="choice",options=roles.filter{it.value!="manager"}),
                 Field("permission","Permission",type="choice",options=options("schedule.manage","service.perform","cash.collect","stock.manage","salary.self")),Field("enabled","Grant permission","true","bool")))
+        }
+    }
+}
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable private fun StockMovementAction(product:JSONObject) {
+    val model=LocalModel.current; val state=LocalScreen.current
+    var open by remember { mutableStateOf(false) }
+    Action("Record movement") { open=true }
+    if(!open) return
+    var kind by remember { mutableStateOf("usage") }
+    var decrease by remember { mutableStateOf(true) }
+    var quantityText by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf("") }
+    val currentQty=product.str("quantity").toBigDecimalOrNull() ?: BigDecimal.ZERO
+    val computedDelta=SalonRules.stockDelta(kind,quantityText,decrease = kind=="usage" || (kind=="adjustment" && decrease))
+    val nextQty=computedDelta?.let { currentQty.add(it) }
+    val qtyError=when {
+        quantityText.isBlank() -> null
+        computedDelta==null -> if(kind=="purchase") "Enter a positive quantity greater than zero." else "Enter a non-zero numeric quantity."
+        nextQty!=null && nextQty.signum()<0 -> "Stock cannot drop below zero (available: "+currentQty.stripTrailingZeros().toPlainString()+")."
+        else -> null
+    }
+    ModalBottomSheet(onDismissRequest={ if(!state.busy) open=false },sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(horizontal=22.dp,vertical=12.dp),
+            verticalArrangement=Arrangement.spacedBy(10.dp)) {
+            Section("Record movement")
+            Text(product.str("name")+" · Current stock: "+currentQty.stripTrailingZeros().toPlainString(),style=MaterialTheme.typography.bodySmall)
+            Select("Movement",listOf(Choice("purchase","Purchase (add stock)"),Choice("usage","Usage (deduct stock)"),Choice("adjustment","Adjustment")),kind) {
+                kind=it
+                if(it=="purchase") decrease=false else if(it=="usage") decrease=true
+            }
+            if(kind=="adjustment") {
+                Select("Adjustment direction",listOf(Choice("add","Add to stock (+)"),Choice("deduct","Deduct from stock (-)")),if(decrease) "deduct" else "add") {
+                    decrease = it=="deduct"
+                }
+            }
+            OutlinedTextField(
+                value=quantityText,
+                onValueChange={quantityText=it},
+                label={Text(when(kind) { "usage"->"Quantity used (deducted automatically)"; "purchase"->"Quantity purchased"; else->"Adjustment quantity" })},
+                singleLine=true,
+                isError=qtyError!=null,
+                supportingText=qtyError?.let { msg -> { Text(msg) } },
+                modifier=Modifier.fillMaxWidth(),
+                keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal)
+            )
+            if(computedDelta!=null && nextQty!=null && qtyError==null) {
+                val sign=if(computedDelta.signum()>0) "+" else ""
+                Text("Stock change: "+sign+computedDelta.stripTrailingZeros().toPlainString()+" · New balance: "+nextQty.stripTrailingZeros().toPlainString(),
+                    style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.primary)
+            }
+            OutlinedTextField(value=note,onValueChange={note=it},label={Text("Reason")},singleLine=true,modifier=Modifier.fillMaxWidth())
+            if(state.message.isNotBlank() && state.message!="Saved") Text(state.message,style=MaterialTheme.typography.bodySmall)
+            val valid=computedDelta!=null && qtyError==null && note.isNotBlank()
+            Primary("Confirm",valid) {
+                val delta=requireNotNull(computedDelta)
+                model.command("stock",obj("id" to product.str("id"),"kind" to kind,"delta" to delta.toPlainString(),"note" to note.trim())) { open=false }
+            }
+            Spacer(Modifier.height(16.dp))
         }
     }
 }
@@ -209,8 +296,7 @@ import studio.laureltrim.domain.SalonRules
         products.forEach{p->Panel{
             Detail(p.str("name"),p.str("sku")+" · "+p.str("quantity")+" available");if(p.optDouble("quantity")<=p.optDouble("minimum")) Text("Low stock",color=MaterialTheme.colorScheme.error)
             Text("Purchase "+SalonRules.money(p.str("purchase_price"),s.currency)+" · Sale "+SalonRules.money(p.str("selling_price"),s.currency))
-            EditAction("Record movement","stock",listOf(Field("kind","Movement",type="choice",options=options("purchase","usage","adjustment")),
-                Field("delta","Quantity change (negative for usage)",type="number"),Field("note","Reason")),obj("id" to p.str("id")))
+            StockMovementAction(p)
             EditAction("Update product","product",productFields(p))
         }}
         Section("Movement history");val moves=d.rows("movements")

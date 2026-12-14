@@ -1,5 +1,6 @@
 package studio.laureltrim.domain
 
+import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -47,5 +48,27 @@ class SalonRulesTest {
     @Test fun customerCanCancelFutureVisit() {
         assertEquals(listOf("cancelled"),SalonRules.visitTransitions("confirmed",false,false,true,true))
         assertTrue(SalonRules.visitTransitions("confirmed",false,false,true,false).isEmpty())
+    }
+    @Test fun stockDeltaSupportsDecimalAndNegativeInputsWithoutRequiringMinusKey() {
+        assertEquals(BigDecimal("4.50"), SalonRules.stockDelta("purchase", "4.50"))
+        assertNull(SalonRules.stockDelta("purchase", "-2.0"))
+        assertNull(SalonRules.stockDelta("purchase", "0"))
+        assertEquals(BigDecimal("-2.5"), SalonRules.stockDelta("usage", "2.5"))
+        assertEquals(BigDecimal("-2.5"), SalonRules.stockDelta("usage", "-2.5"))
+        assertNull(SalonRules.stockDelta("usage", "0.0"))
+        assertEquals(BigDecimal("1.25"), SalonRules.stockDelta("adjustment", "1.25", decrease = false))
+        assertEquals(BigDecimal("-1.25"), SalonRules.stockDelta("adjustment", "1.25", decrease = true))
+        assertEquals(BigDecimal("-1.25"), SalonRules.stockDelta("adjustment", "-1.25", decrease = false))
+        assertNull(SalonRules.stockDelta("adjustment", "abc", decrease = true))
+    }
+    @Test fun shiftWindowRequiresClosingAfterOpeningAndFormatsTime() {
+        assertTrue(SalonRules.validShiftWindow("09:00", "18:30"))
+        assertFalse(SalonRules.validShiftWindow("18:00", "18:00"))
+        assertFalse(SalonRules.validShiftWindow("20:00", "09:00"))
+        assertFalse(SalonRules.validShiftWindow("invalid", "18:00"))
+        assertEquals("09:00", SalonRules.formatShiftTime("09:00:00"))
+        assertEquals("18:30", SalonRules.formatShiftTime("18:30"))
+        assertNull(SalonRules.fieldError("time", "09:30", required = true))
+        assertNotNull(SalonRules.fieldError("time", "25:99", required = true))
     }
 }

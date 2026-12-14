@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -62,18 +63,24 @@ import studio.laureltrim.core.R
     LaunchedEffect(state.nextAuth,state.message) { if(state.nextAuth.isNotBlank()) mode=state.nextAuth }
     val titles=mapOf("staff" to "Team Sign In","login" to "Welcome Back","join" to "Join the Studio","recover" to "Recover Account",
         "phone" to "Continue by Phone","sms" to "Verify Phone","recovery" to "Choose New Password","signup" to "Verify Email")
-    Box(Modifier.fillMaxSize().background(CharcoalBg).systemBarsPadding(),contentAlignment=Alignment.TopCenter) {
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding(),contentAlignment=Alignment.TopCenter) {
         Column(Modifier.widthIn(max=520.dp).fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(horizontal=20.dp, vertical=12.dp),
             horizontalAlignment=Alignment.CenterHorizontally,
             verticalArrangement=Arrangement.spacedBy(10.dp)) {
             
-            // Full Official Laurel & Trim Brand Logo Artwork
-            Image(
-                painter = painterResource(id = R.drawable.laurel_trim_logo_full),
-                contentDescription = "Laurel & Trim Gents Parlour Logo",
-                modifier = Modifier.fillMaxWidth(0.85f).heightIn(max=230.dp),
-                contentScale = androidx.compose.ui.layout.ContentScale.Fit
-            )
+            // Full Official Laurel & Trim Brand Logo Artwork (framed on charcoal surface for both Light & Dark themes)
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = CharcoalBg,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.laurel_trim_logo_full),
+                    contentDescription = "Laurel & Trim Gents Parlour Logo",
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp).heightIn(max = 220.dp),
+                    contentScale = androidx.compose.ui.layout.ContentScale.Fit
+                )
+            }
 
             Hero(if(management) "Salon Desk" else "Your Studio",
                 if(management) "Staff & Management Portal" else "Appointments & Membership",
@@ -95,16 +102,16 @@ import studio.laureltrim.core.R
                     singleLine=true,
                     trailingIcon={
                         TextButton(onClick={passwordVisible=!passwordVisible}) {
-                            Text(if(passwordVisible) "Hide" else "Show", style=MaterialTheme.typography.labelSmall, color=ChampagneGold)
+                            Text(if(passwordVisible) "Hide" else "Show", style=MaterialTheme.typography.labelSmall, color=MaterialTheme.colorScheme.primary)
                         }
                     },
                     visualTransformation=if(passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password)
                 )
             }
-            if(!model.configured) Text("Connect this build to your salon using the Supabase settings in local.properties.",style=MaterialTheme.typography.bodySmall, color=MutedWarmGray)
+            if(!model.configured) Text("Connect this build to your salon using the Supabase settings in local.properties.",style=MaterialTheme.typography.bodySmall, color=MaterialTheme.colorScheme.onSurfaceVariant)
             if(state.message.isNotBlank()) Text(state.message,color=MaterialTheme.colorScheme.primary)
-            if(state.busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color=ChampagneGold)
+            if(state.busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color=MaterialTheme.colorScheme.primary)
             val valid = identity.isNotBlank() && (!needsPassword || password.isNotBlank()) && (mode!="join" || name.isNotBlank()) &&
                 (mode !in listOf("join","recovery") || password.length>=10) && (mode !in listOf("sms","signup","recovery") || code.isNotBlank())
             Primary(when(mode) {"staff","login"->"Sign In";"join"->"Create Account";"phone","recover"->"Send Code";else->"Verify"},valid) {
@@ -114,7 +121,7 @@ import studio.laureltrim.core.R
                 val switch:(String)->Unit={mode=it;password="";code="";model.clearAuthMessage()}
                 if(mode=="login") {
                     Action("Create an account"){switch("join")};Action("Use a phone code"){switch("phone")}
-                    TextButton(onClick={switch("recover")}){Text("Forgot password?", color=ChampagneGold)}
+                    TextButton(onClick={switch("recover")}){Text("Forgot password?", color=MaterialTheme.colorScheme.primary)}
                 } else Action("Back to sign in"){switch("login")}
             }
         }

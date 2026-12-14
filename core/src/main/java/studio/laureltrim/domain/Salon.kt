@@ -1,9 +1,11 @@
 package studio.laureltrim.domain
 
+import java.math.BigDecimal
 import java.math.RoundingMode
 import java.net.URI
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -39,14 +41,45 @@ object SalonRules {
         runCatching { DateTimeFormatter.ofPattern(pattern).withZone(zone).format(Instant.parse(value)) }.getOrElse { value }
 
     fun validPhone(value: String): Boolean {
-        val trimmed = value.trim()
-        return Regex("^\\+?[0-9]{7,15}$").matches(trimmed)
+        val normalized = value.trim().replace(Regex("[\\s\\-()]+"), "")
+        return Regex("^\\+?[0-9]{7,15}$").matches(normalized)
     }
 
     fun validEmail(value: String): Boolean {
         val trimmed = value.trim()
         if (trimmed.isEmpty()) return true
         return Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$").matches(trimmed)
+    }
+
+    fun fieldError(type: String, value: String, required: Boolean): String? {
+        val trimmed = value.trim()
+        if (trimmed.isEmpty()) return null
+        return when (type) {
+            "phone" -> if (validPhone(trimmed)) null else "Enter a valid phone number (7–15 digits, optional leading +)."
+            "email" -> if (validEmail(trimmed)) null else "Enter a valid email address (e.g. name@example.com)."
+            "number" -> if (trimmed.toBigDecimalOrNull() != null) null else "Enter a valid number."
+            "time" -> if (runCatching { LocalTime.parse(trimmed) }.isSuccess) null else "Choose a valid time (HH:mm)."
+            else -> null
+        }
+    }
+
+    fun validShiftWindow(opens: String, closes: String): Boolean = runCatching {
+        LocalTime.parse(opens.trim()).isBefore(LocalTime.parse(closes.trim()))
+    }.getOrDefault(false)
+
+    fun formatShiftTime(value: String): String = runCatching {
+        DateTimeFormatter.ofPattern("HH:mm").format(LocalTime.parse(value.trim()))
+    }.getOrElse { value.take(5) }
+
+    fun stockDelta(kind: String, rawQuantity: String, decrease: Boolean = false): BigDecimal? {
+        val parsed = rawQuantity.trim().toBigDecimalOrNull() ?: return null
+        if (parsed.signum() == 0) return null
+        return when (kind) {
+            "purchase" -> if (parsed.signum() > 0) parsed else null
+            "usage" -> parsed.abs().negate()
+            "adjustment" -> if (decrease) parsed.abs().negate() else parsed
+            else -> null
+        }
     }
 
     fun visitTransitions(status: String, desk: Boolean, assigned: Boolean, customer: Boolean, future: Boolean): List<String> =
