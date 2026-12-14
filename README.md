@@ -73,3 +73,4 @@ The phase report records the executed checks, external dependencies and outstand
 - [Architecture, folder structure and design](docs/ARCHITECTURE.md)
 - [Database migrations](supabase/migrations)
 - [Integration tests](supabase/tests)
+# LaurelTrim
