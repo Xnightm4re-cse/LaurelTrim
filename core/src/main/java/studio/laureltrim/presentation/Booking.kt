@@ -98,10 +98,16 @@ import studio.laureltrim.domain.*
     selectedLabel: String,
     onSelect: (String, String) -> Unit
 ) {
+    val state = LocalScreen.current
     var queryText by rememberSaveable { mutableStateOf("") }
     var search by rememberSaveable { mutableStateOf("") }
     var page by rememberSaveable(search) { mutableIntStateOf(0) }
     var expanded by rememberSaveable { mutableStateOf(selectedId.isBlank()) }
+
+    fun customerLabel(name: String, phone: String, fallback: String): String {
+        val parts = listOf(name.trim(), phone.trim()).filter(String::isNotBlank)
+        return if (parts.isNotEmpty()) parts.joinToString(" · ") else fallback
+    }
 
     Panel {
         if (selectedId.isNotBlank()) {
@@ -114,23 +120,45 @@ import studio.laureltrim.domain.*
                 }
             }
         } else {
-            Detail("Customer", "Select an existing customer or add a walk-in before requesting a quote.")
+            Detail("Customer", "Select an existing customer, add a new customer, or add a walk-in before requesting a quote.")
+        }
+
+        if (state.can("crm.manage")) {
+            EditAction(
+                label = "Add New Customer",
+                action = "customer_create",
+                fields = crmCustomerFields(),
+                onSubmitted = { submitted, created ->
+                    val createdId = created.str("id")
+                    if (createdId.isNotBlank()) {
+                        onSelect(createdId, customerLabel(submitted.str("name"), submitted.str("phone"), "New customer"))
+                        search = ""
+                        queryText = ""
+                        page = 0
+                        expanded = false
+                    }
+                }
+            )
         }
 
         EditAction(
-            "Add Walk-in Customer",
-            "walk_in",
-            listOf(
+            label = "Add Walk-in Customer",
+            action = "walk_in",
+            fields = listOf(
                 Field("name", "Customer Name"),
                 Field("phone", "Phone number", type = "phone", required = false)
-            )
-        ) { created ->
-            val createdId = created.str("id")
-            if (createdId.isNotBlank()) {
-                onSelect(createdId, "Walk-in customer")
-                expanded = false
+            ),
+            onSubmitted = { submitted, created ->
+                val createdId = created.str("id")
+                if (createdId.isNotBlank()) {
+                    onSelect(createdId, customerLabel(submitted.str("name"), submitted.str("phone"), "Walk-in customer"))
+                    search = ""
+                    queryText = ""
+                    page = 0
+                    expanded = false
+                }
             }
-        }
+        )
 
         if (expanded) {
             OutlinedTextField(
@@ -221,7 +249,18 @@ import studio.laureltrim.domain.*
         key(serviceId,stylist,date,effectiveCustomer,retry) {
             val slots by produceState<Load<List<Instant>>>(Load.Loading,query,s.revision) {
                 while(true) {
-                    value=try{Load.Ready(model.slots(query))}catch(e:Exception){if(e is CancellationException) throw e;Load.Failed(model.readable(e))}
+                    val hasSlots = value is Load.Ready
+                    try {
+                        value = Load.Ready(model.slots(query))
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        if (e is ApiError && e.status == 401) {
+                            value = Load.Failed(model.handle(e))
+                            break
+                        } else if (!hasSlots) {
+                            value = Load.Failed(model.readable(e))
+                        }
+                    }
                     delay(20000)
                 }
             }
@@ -295,9 +334,22 @@ import studio.laureltrim.domain.*
             val assigned=state.staffId==a.str("employee_id") && state.can("service.perform")
             if((!management || state.can("schedule.manage")) && status in listOf("pending","confirmed") && future)
                 Action(if(management) "Reschedule or reassign" else "Reschedule"){go("book/"+a.str("service_id")+"/"+a.str("customer_id")+"/"+id)}
-            for(next in SalonRules.visitTransitions(status,state.can("schedule.manage"),assigned,!management,future)){
-                EditAction(when(next){"cancelled"->"Cancel appointment";"in_progress"->"Start service";"completed"->"Complete service";"confirmed"->"Approve booking";"checked_in"->"Check in";else->"Mark no show"},
-                    "visit_status",extra=obj("id" to id,"status" to next),detail=a.str("service")+" · "+SalonRules.time(a.str("starts_at"),state.zone))
+            for(next in Appointments.availableTransitions(status,state.can("schedule.manage"),assigned,!management,future)){
+                val actionLabel = when(next){
+                    "cancelled" -> if (status == "checked_in") "Cancel checked-in visit" else "Cancel appointment"
+                    "in_progress" -> "Start service"
+                    "completed" -> "Complete service"
+                    "confirmed" -> "Approve booking"
+                    "checked_in" -> "Check in"
+                    else -> "Mark no show"
+                }
+                val confirmDetail = buildString {
+                    append(a.str("service")).append(" · ").append(SalonRules.time(a.str("starts_at"),state.zone))
+                    if (status == "checked_in" && next == "cancelled") {
+                        append("\nCancelling releases this stylist’s slot immediately.")
+                    }
+                }
+                EditAction(actionLabel,"visit_status",extra=obj("id" to id,"status" to next),detail=confirmDetail)
             }
             if(assigned || state.can("schedule.manage")) {
                 if(!a.optBoolean("acknowledged")) Action("Acknowledge"){model.command("acknowledge",obj("id" to id))}

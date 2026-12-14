@@ -33,6 +33,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.VisualTransformation
 import studio.laureltrim.contract.*
 import studio.laureltrim.core.R
+import studio.laureltrim.domain.SalonRules
 
 @Composable fun SalonApp(model:SalonViewModel, management:Boolean) {
     val state by model.state.collectAsStateWithLifecycle()
@@ -149,21 +150,43 @@ private data class Tab(val route:String,val label:String)
     val lifecycle=LocalLifecycleOwner.current
     LaunchedEffect(lifecycle) { lifecycle.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { model.observeChanges() } }
     DisposableEffect(lifecycle) {
-        val observer=LifecycleEventObserver { _,event -> if(event==Lifecycle.Event.ON_RESUME) model.refresh() }
+        val observer=LifecycleEventObserver { _,event -> if(event==Lifecycle.Event.ON_RESUME) model.silentRefresh(refreshIdentity=true) }
         lifecycle.lifecycle.addObserver(observer);onDispose { lifecycle.lifecycle.removeObserver(observer) }
     }
     val tabs=if(management) listOf(Tab("home","Today"),Tab("calendar","Calendar"),Tab("shift","My shift"),Tab("tools","Tools"))
         else listOf(Tab("home","Studio"),Tab("catalog","Services"),Tab("visits","Visits"),Tab("wallet","Wallet"))
     val go:(String)->Unit={target->nav.navigate(target){launchSingleTop=true}}
     val snackbar=remember {SnackbarHostState()}
+    val unreadBadge=SalonRules.unreadBadgeText(state.unreadCount)
     LaunchedEffect(state.message){if(state.message.isNotBlank()) {snackbar.showSnackbar(state.message);model.notice("")}}
     Scaffold(containerColor=MaterialTheme.colorScheme.background,snackbarHost={SnackbarHost(snackbar)},topBar={
         Surface(color=MaterialTheme.colorScheme.background) {
-            Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal=14.dp,vertical=3.dp),verticalAlignment=Alignment.CenterVertically) {
-                if(route !in tabs.map {it.route}) TextButton(onClick={nav.popBackStack()}){Text("Back")}
-                Text("LAUREL & TRIM",Modifier.weight(1f),fontFamily=FontFamily.Serif,letterSpacing=1.4.sp,fontSize=17.sp)
-                TextButton(onClick={go("inbox")}){Text("Inbox")}
-                TextButton(onClick={go("account")}){Text("Account")}
+            Column(Modifier.fillMaxWidth().statusBarsPadding()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=3.dp),verticalAlignment=Alignment.CenterVertically) {
+                    if(route !in tabs.map {it.route}) TextButton(onClick={nav.popBackStack()}){Text("Back")}
+                    Text("LAUREL & TRIM",Modifier.weight(1f),fontFamily=FontFamily.Serif,letterSpacing=1.4.sp,fontSize=17.sp)
+                    TextButton(onClick={go("inbox")}) {
+                        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+                            Text("Inbox")
+                            if(unreadBadge!=null) {
+                                Badge(
+                                    containerColor=MaterialTheme.colorScheme.primary,
+                                    contentColor=MaterialTheme.colorScheme.onPrimary
+                                ) { Text(unreadBadge) }
+                            }
+                        }
+                    }
+                    TextButton(onClick={go("account")}){Text("Account")}
+                }
+                if(state.uploadStatus.isNotBlank()) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth(),color=MaterialTheme.colorScheme.primary)
+                    Text(
+                        state.uploadStatus,
+                        modifier=Modifier.padding(horizontal=16.dp,vertical=4.dp),
+                        style=MaterialTheme.typography.bodySmall,
+                        color=MaterialTheme.colorScheme.primary
+                    )
+                }
             }
         }
     },bottomBar={
@@ -203,15 +226,102 @@ private data class Tab(val route:String,val label:String)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().padding(horizontal=20.dp,vertical=12.dp),
         verticalArrangement=Arrangement.spacedBy(11.dp),content=content)
 }
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable private fun ChangePasswordAction() {
+    val model=LocalModel.current; val state=LocalScreen.current
+    var open by remember { mutableStateOf(false) }
+    Action("Change password") { open=true }
+    if(!open) return
+    var newPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var showNew by remember { mutableStateOf(false) }
+    var showConfirm by remember { mutableStateOf(false) }
+    val passwordError = SalonRules.passwordError(newPassword)
+    val confirmError = if (confirmPassword.isNotEmpty() && newPassword != confirmPassword) "Passwords do not match." else null
+    val canSubmit = SalonRules.canSubmitPasswordChange(newPassword, confirmPassword)
+    ModalBottomSheet(onDismissRequest={ if(!state.busy) open=false },sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(horizontal=22.dp,vertical=12.dp),
+            verticalArrangement=Arrangement.spacedBy(10.dp)) {
+            Section("Change password")
+            Text("Choose a new password of at least ${SalonRules.MIN_PASSWORD_LENGTH} characters.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedTextField(
+                value=newPassword,
+                onValueChange={newPassword=it},
+                label={Text("New password (min ${SalonRules.MIN_PASSWORD_LENGTH} characters)")},
+                singleLine=true,
+                isError=passwordError!=null,
+                supportingText=passwordError?.let { msg -> { Text(msg) } },
+                trailingIcon={
+                    TextButton(onClick={showNew=!showNew}) {
+                        Text(if(showNew) "Hide" else "Show",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.primary)
+                    }
+                },
+                visualTransformation=if(showNew) VisualTransformation.None else PasswordVisualTransformation(),
+                keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),
+                modifier=Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value=confirmPassword,
+                onValueChange={confirmPassword=it},
+                label={Text("Confirm new password")},
+                singleLine=true,
+                isError=confirmError!=null,
+                supportingText=confirmError?.let { msg -> { Text(msg) } },
+                trailingIcon={
+                    TextButton(onClick={showConfirm=!showConfirm}) {
+                        Text(if(showConfirm) "Hide" else "Show",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.primary)
+                    }
+                },
+                visualTransformation=if(showConfirm) VisualTransformation.None else PasswordVisualTransformation(),
+                keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),
+                modifier=Modifier.fillMaxWidth()
+            )
+            if(state.message.isNotBlank() && state.message!="Password updated") {
+                Text(state.message,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+            }
+            Primary("Update password",canSubmit) {
+                model.command("update_password",obj("password" to newPassword)) {
+                    newPassword=""
+                    confirmPassword=""
+                    open=false
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
 @Composable fun Account(management:Boolean,go:(String)->Unit) {
     val s=LocalScreen.current;val model=LocalModel.current;val p=s.identity.child("profile");val c=s.identity.child("customer")
-    Section("Your account");Panel { Photo(p.str("photo_path"),"Profile photograph");Detail(p.str("full_name"),p.str("email"));Text(p.str("phone"))
-        if(!management) {
+    val staff=s.identity.child("staff"); val branch=s.identity.child("branch")
+    val roleList=s.identity.rows("roles")
+    val roleTitles=roleList.map { it.str("title") }.filter(String::isNotBlank)
+    val isPrivilegedStaff=roleList.any { it.str("code") in setOf("owner","manager") }
+    Section("Your account")
+    Panel {
+        if(management) {
+            val staffName=staff.str("name").ifBlank { p.str("full_name") }
+            val photoPath=staff.str("photo_path").ifBlank { p.str("photo_path") }
+            Photo(photoPath,staffName.ifBlank { "Staff photograph" })
+            val subtitle=listOf(staff.str("employee_code"),staff.str("designation")).filter(String::isNotBlank).joinToString(" · ")
+            Detail(staffName,subtitle)
+            if(staff.str("employee_code").isNotBlank()) Text("Employee ID · "+staff.str("employee_code"),style=MaterialTheme.typography.bodySmall)
+            if(roleTitles.isNotEmpty()) Text("Role · "+roleTitles.joinToString(", "))
+            if(branch.str("name").isNotBlank()) Text("Branch · "+branch.str("name"))
+            val contact=listOf(p.str("email"),p.str("phone")).filter(String::isNotBlank).joinToString(" · ")
+            if(contact.isNotBlank()) Text(contact,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            if(staff.str("id").isNotBlank() && (s.can("roles.manage") || (s.can("staff.manage") && !isPrivilegedStaff))) {
+                PhotoButton("team","staff_edit",staff.str("id"))
+            }
+        } else {
+            Photo(p.str("photo_path"),"Profile photograph");Detail(p.str("full_name"),p.str("email"));Text(p.str("phone"))
             Text("Member since "+p.str("created_at").take(10));Text("Customer ID · "+c.str("id"),style=MaterialTheme.typography.bodySmall)
             PhotoButton("profile","profile")
         }
     }
-    if(!management) Remote("catalog") {catalog->
+    if(management) {
+        ChangePasswordAction()
+    } else Remote("catalog") {catalog->
         EditAction("Edit profile","profile",listOf(Field("full_name","Full name",p.str("full_name")),Field("phone","Contact phone",p.str("phone"),required=false),
             Field("birthday","Date of birth",c.str("birthday"),"date",required=false),Field("gender","Gender",c.str("gender"),required=false),
             Field("billing_address","Billing address",c.str("billing_address"),required=false),Field("billing_city","Billing city",c.str("billing_city"),required=false),
@@ -220,12 +330,13 @@ private data class Tab(val route:String,val label:String)
         EditAction("Change sign-in email","update_email",listOf(Field("email","New email address")))
         Detail("Referral code",c.str("referral_code"));EditAction("Apply referral code","referral",listOf(Field("code","Referral code")))
     }
-    Action("Notifications & support"){go("inbox")}
+    val unreadBadge=SalonRules.unreadBadgeText(s.unreadCount)
+    Action(if(unreadBadge!=null) "Notifications & support ($unreadBadge)" else "Notifications & support"){go("inbox")}
     if(Build.VERSION.SDK_INT>=33) {
         val request=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {allowed->model.notice(if(allowed) "Push notifications enabled" else "Notification permission was declined")}
         Action("Enable push notifications"){request.launch(Manifest.permission.POST_NOTIFICATIONS)}
     }
-    Action("Refresh"){model.start(management,true)};Action("Sign out"){model.logout()}
+    Action("Refresh"){model.silentRefresh(refreshIdentity=true)};Action("Sign out"){model.logout()}
 }
 @Composable fun Inbox() {
     val state=LocalScreen.current;val model=LocalModel.current;var page by rememberSaveable{mutableIntStateOf(0)}

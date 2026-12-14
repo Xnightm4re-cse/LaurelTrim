@@ -22,18 +22,22 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import studio.laureltrim.contract.*
+import studio.laureltrim.data.PhotoCompressor
 import studio.laureltrim.domain.AppointmentRequest
 import studio.laureltrim.domain.AppointmentQuote
 import studio.laureltrim.domain.Appointments
+import studio.laureltrim.domain.RefreshCache
 
 enum class Gate { STARTING, LOGIN, READY, FAILED }
 data class ScreenState(
     val gate: Gate = Gate.STARTING, val identity: JSONObject = obj(), val busy: Boolean = false,
     val message: String = "", val nextAuth: String = "", val revision: Int = 0,
+    val uploadStatus: String = "",
 ) {
     val zone: ZoneId get() = ZoneId.of(identity.child("branch").str("timezone", "UTC"))
     val currency get() = identity.child("branch").str("currency")
     val staffId get() = identity.child("staff").str("id")
+    val unreadCount: Int get() = identity.optInt("unread", 0).coerceAtLeast(0)
     fun can(permission: String) = permission in identity.strings("permissions")
 }
 sealed interface Load<out T> {
@@ -50,7 +54,7 @@ class SalonViewModel @Inject constructor(private val repository: SalonWorkspace,
     private var management = false
     private var started = false
     private var gateJob: Job? = null
-    private val cache = mutableMapOf<String, JSONObject>()
+    private val cache = RefreshCache<JSONObject>()
 
     fun start(staff: Boolean, retry: Boolean = false) {
         management = staff
@@ -99,31 +103,52 @@ class SalonViewModel @Inject constructor(private val repository: SalonWorkspace,
     }
     fun clearAuthMessage() { mutable.update { it.copy(nextAuth = "", message = "") } }
     fun notice(text: String) { mutable.update { it.copy(message = text) } }
-    fun refresh() { cache.clear(); mutable.update { it.copy(revision = it.revision + 1) } }
+    fun refresh(refreshIdentity: Boolean = false) = silentRefresh(refreshIdentity)
+
+    /**
+     * Marks cached projections stale and triggers background revalidation without wiping
+     * already-loaded UI state or flashing loading spinners.
+     */
+    fun silentRefresh(refreshIdentity: Boolean = false) {
+        cache.markStale()
+        mutable.update { it.copy(revision = it.revision + 1) }
+        if (refreshIdentity) {
+            viewModelScope.launch { revalidateIdentitySilently() }
+        }
+    }
+
+    private suspend fun revalidateIdentitySilently() {
+        try {
+            val identity = repository.view("identity")
+            mutable.update { it.copy(identity = identity) }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            if (e is ApiError && e.status == 401) handle(e)
+        }
+    }
+
     @OptIn(kotlinx.coroutines.FlowPreview::class)
     suspend fun observeChanges() {
         updates.changes().debounce(400).collect {
-            refresh()
-            try {
-                val identity = repository.view("identity")
-                mutable.update { it.copy(identity = identity) }
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                if (e is ApiError && e.status == 401) handle(e)
-            }
+            silentRefresh()
+            revalidateIdentitySilently()
         }
     }
-    suspend fun read(section: String, input: JSONObject): JSONObject {
-        val generation = mutable.value.revision
-        val owner = mutable.value.identity.child("profile").str("id")
-        val key = owner + section + input
-        cache[key]?.let { return it }
-        val result = repository.view(section,input)
-        if (mutable.value.revision == generation && owner == mutable.value.identity.child("profile").str("id")) {
-            if (cache.size > 32) cache.clear()
-            cache[key] = result
+
+    private fun cacheKey(section: String, input: JSONObject): String =
+        mutable.value.identity.child("profile").str("id") + "|" + section + "|" + input.toString()
+
+    fun peek(section: String, input: JSONObject): JSONObject? = cache.peek(cacheKey(section, input))
+
+    suspend fun read(section: String, input: JSONObject, silent: Boolean = false): JSONObject {
+        val key = cacheKey(section, input)
+        return cache.load(
+            key = key,
+            silent = silent,
+            isAuthFailure = { it is ApiError && it.status == 401 }
+        ) {
+            repository.view(section, input)
         }
-        return result
     }
     suspend fun slots(request: AppointmentRequest) = appointments.openings(request)
     suspend fun quote(request: AppointmentRequest) = appointments.price(request, management)
@@ -144,7 +169,8 @@ class SalonViewModel @Inject constructor(private val repository: SalonWorkspace,
                 val code = result.str("employee_code")
                 notice(if (code.isNotBlank()) "Employee ID · " + code else when(action) {
                     "book" -> if(result.str("status")=="pending") "Appointment awaiting approval" else "Appointment confirmed"; "reschedule" -> "Appointment rescheduled"; "checkout" -> "Refresh your wallet after checkout"
-                    "online_refund" -> "Refund submitted for verification"; "update_email" -> "Check your email to confirm the change"; else -> "Saved"
+                    "online_refund" -> "Refund submitted for verification"; "update_email" -> "Check your email to confirm the change"
+                    "update_password" -> "Password updated"; else -> "Saved"
                 })
                 done(result)
                 // Settlement already succeeded. A failed dashboard refresh must not replay the mutation.
@@ -167,25 +193,19 @@ class SalonViewModel @Inject constructor(private val repository: SalonWorkspace,
     suspend fun photo(path: String) = repository.imageUrl(path)
     fun upload(uri: Uri, folder: String, owner: String, action: String, id: String?) {
         if (mutable.value.busy) return
-        mutable.update { it.copy(busy = true) }
+        mutable.update { it.copy(busy = true, uploadStatus = "Compressing photo…") }
         viewModelScope.launch {
             try {
-                val mime = context.contentResolver.getType(uri).orEmpty()
-                val bytes = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        val buffer = java.io.ByteArrayOutputStream()
-                        val chunk = ByteArray(16384)
-                        while (true) { val count = input.read(chunk); if (count < 0) break
-                            require(buffer.size() + count <= 5242880) { "Choose an image under 5 MB" }; buffer.write(chunk,0,count) }
-                        buffer.toByteArray()
-                    } ?: error("Image unavailable")
-                }
-                val path = folder + "/" + owner + "/" + UUID.randomUUID() + "." + mime.substringAfter('/')
-                repository.upload(path,bytes,mime)
-                repository.command(action, obj("id" to id,"photo_path" to path))
-                val me=repository.view("identity")
-                mutable.update { it.copy(identity=me) }; refresh(); notice("Photograph updated")
-            } catch (e: Exception) { handle(e) } finally { mutable.update { it.copy(busy = false) } }
+                val compressed = PhotoCompressor.compress(context, uri)
+                mutable.update { it.copy(uploadStatus = "Uploading photo…") }
+                val path = folder + "/" + owner + "/" + UUID.randomUUID() + "." + compressed.extension
+                repository.upload(path, compressed.bytes, compressed.mime)
+                repository.command(action, obj("id" to id, "photo_path" to path))
+                val me = repository.view("identity")
+                mutable.update { it.copy(identity = me) }
+                silentRefresh()
+                notice("Photograph updated")
+            } catch (e: Exception) { handle(e) } finally { mutable.update { it.copy(busy = false, uploadStatus = "") } }
         }
     }
 }

@@ -22,14 +22,27 @@ import org.json.JSONArray
 import org.json.JSONObject
 import studio.laureltrim.core.BuildConfig
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
 class LiveUpdates @Inject constructor(private val repository: SalonRepository) : ChangeSignal {
     private val client = OkHttpClient()
+    private val lastSignalMs = AtomicLong(0L)
+    private val joinedOnce = AtomicBoolean(false)
+
     override fun changes(): Flow<Unit> {
-        val fallback = flow { while (true) { delay(60000); emit(Unit) } }
+        val fallback = flow {
+            while (true) {
+                delay(60_000L)
+                // Silent stale-while-revalidate heartbeat; skip only if a live event just fired.
+                if (System.currentTimeMillis() - lastSignalMs.get() >= 5_000L) {
+                    emit(Unit)
+                }
+            }
+        }
         val events = socket().retryWhen { cause, attempt ->
             if (cause is CancellationException) false else { delay((1000L shl attempt.coerceAtMost(5).toInt())); true }
         }
@@ -52,9 +65,19 @@ class LiveUpdates @Inject constructor(private val repository: SalonRepository) :
             override fun onMessage(socket: WebSocket, text: String) {
                 val frame=runCatching { JSONObject(text) }.getOrNull() ?: return
                 when(frame.str("event")) {
-                    "postgres_changes" -> trySend(Unit)
+                    "postgres_changes" -> {
+                        lastSignalMs.set(System.currentTimeMillis())
+                        trySend(Unit)
+                    }
                     "phx_error", "phx_close" -> close(IOException("Realtime disconnected"))
-                    "phx_reply" -> if(frame.child("payload").str("status")=="error") close(IOException("Realtime unavailable"))
+                    "phx_reply" -> {
+                        val status = frame.child("payload").str("status")
+                        if (status == "error") close(IOException("Realtime unavailable"))
+                        else if (status == "ok" && frame.str("topic") == topic && joinedOnce.getAndSet(true)) {
+                            lastSignalMs.set(System.currentTimeMillis())
+                            trySend(Unit)
+                        }
+                    }
                 }
             }
             override fun onFailure(socket: WebSocket, t: Throwable, response: Response?) { close(t) }

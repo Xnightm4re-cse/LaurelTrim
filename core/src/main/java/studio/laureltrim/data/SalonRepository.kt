@@ -118,10 +118,18 @@ class SalonRepository @Inject constructor(val vault: Vault, @ApplicationContext 
     suspend fun slots(input: JSONObject) = (rpc("available_slots", obj("input" to input)) as JSONArray).objects()
     suspend fun quote(input: JSONObject) = rpc("booking_quote", obj("input" to input)) as JSONObject
     override suspend fun command(action: String, input: JSONObject): JSONObject {
-        val (hash, id) = vault.requestId(vault.read()?.userId ?: throw ApiError(401,"Sign in required"), action,
-            if (action.startsWith("staff_")) JSONObject(input.toString()).apply { remove("password") }.toString() else input.toString())
+        val hashInput = if (action.startsWith("staff_") || action == "update_password")
+            JSONObject(input.toString()).apply { remove("password") }.toString()
+        else input.toString()
+        val (hash, id) = vault.requestId(vault.read()?.userId ?: throw ApiError(401,"Sign in required"), action, hashInput)
         val result = when (action) {
             "update_email" -> authorized { request("/auth/v1/user",obj("email" to input.getString("email")),it,method="PUT") } as JSONObject
+            "update_password" -> {
+                val newPassword = input.getString("password")
+                val err = SalonRules.passwordError(newPassword, newPassword)
+                require(err == null) { err ?: "Invalid password" }
+                authorized { request("/auth/v1/user",obj("password" to newPassword),it,method="PUT") } as JSONObject
+            }
             "staff_create", "staff_reset", "checkout", "online_refund" -> {
                 val edge = if (action.startsWith("staff_")) "staff" else "checkout"
                 val data = JSONObject(input.toString()).put("request_id", id).put("action", when (action) {

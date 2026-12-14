@@ -184,4 +184,30 @@ class AppointmentsTest {
         assertEquals(1, gateway.reserveCalls)
         assertEquals(BigDecimal("752.75"), gateway.total)
     }
+
+    @Test
+    fun checkedInCancellationRequiresScheduleManageAndBlocksTerminalOrInProgressStates() {
+        assertTrue(Appointments.canCancel("checked_in", canManageSchedule = true))
+        assertFalse(Appointments.canCancel("checked_in", canManageSchedule = false))
+        assertFalse(Appointments.canCancel("checked_in", canManageSchedule = false, isCustomer = true, isFuture = true))
+
+        assertEquals(
+            listOf("in_progress", "cancelled"),
+            Appointments.availableTransitions("checked_in", canManageSchedule = true, isAssignedStylist = false, isCustomer = false, isFuture = false)
+        )
+        assertEquals(
+            listOf("in_progress"),
+            Appointments.availableTransitions("checked_in", canManageSchedule = false, isAssignedStylist = true, isCustomer = false, isFuture = false)
+        )
+        assertTrue(
+            Appointments.availableTransitions("checked_in", canManageSchedule = false, isAssignedStylist = false, isCustomer = true, isFuture = true).isEmpty()
+        )
+
+        for (nonCancellable in listOf("in_progress", "completed", "cancelled", "no_show")) {
+            assertFalse("Expected $nonCancellable to block cancel", Appointments.canCancel(nonCancellable, canManageSchedule = true))
+            assertFalse(
+                "cancelled" in Appointments.availableTransitions(nonCancellable, canManageSchedule = true, isAssignedStylist = true, isCustomer = true, isFuture = true)
+            )
+        }
+    }
 }

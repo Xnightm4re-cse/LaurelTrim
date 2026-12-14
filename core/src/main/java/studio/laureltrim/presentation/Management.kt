@@ -52,7 +52,8 @@ import studio.laureltrim.domain.SalonRules
     if(s.can("finance.read") || s.can("finance.write")) Action("Financial reports"){go("reports")}
     if(s.can("crm.manage") || s.can("schedule.manage")) Action("Customer directory"){go("people")}
     if(s.can("cash.collect") || s.can("finance.read")) Action("Payments & receipts"){go("wallet")}
-    Action("Inbox & support"){go("inbox")};Action("My shift"){go("shift")}
+    val inboxBadge = SalonRules.unreadBadgeText(s.unreadCount)
+    Action(if (inboxBadge != null) "Inbox & support ($inboxBadge)" else "Inbox & support"){go("inbox")};Action("My shift"){go("shift")}
 }
 @Composable fun Shift() {
     val s=LocalScreen.current;val model=LocalModel.current;var page by rememberSaveable{mutableIntStateOf(0)}
@@ -108,21 +109,19 @@ import studio.laureltrim.domain.SalonRules
     if(s.can("crm.manage")) {
         Select("Activity Filter",listOf(Choice("","All Customers"))+listOf(30,60,90,180).map{Choice(it.toString(),"Inactive for "+it+" days")},inactivity){inactivity=it;page=0}
         
-        fun customerFields(c:JSONObject = obj()) = listOf(
-            Field("name", "Full Name", c.str("display_name")),
-            Field("phone", "Contact Phone", c.str("phone"), type="phone"),
-            Field("email", "Email Address", c.str("email"), type="email", required=false),
-            Field("birthday", "Date of Birth", c.str("birthday"), type="date", required=false),
-            Field("billing_address", "Street Address", c.str("billing_address"), required=false),
-            Field("billing_city", "City", c.str("billing_city"), required=false),
-            Field("preferences", "Internal Notes & Preferences", c.str("preferences"), type="long", required=false)
-        )
-        
-        EditAction("Add New Customer", "customer_create", customerFields()) { created ->
-            if(created.str("id").isNotBlank()) go("book/any/" + created.str("id") + "/new")
+        EditAction("Add New Customer", "customer_create", crmCustomerFields()) {
+            text = ""
+            search = ""
+            tierFilter = ""
+            inactivity = ""
+            page = 0
         }
     } else if(s.can("schedule.manage")) {
-        EditAction("Add Walk-in Customer", "walk_in", listOf(Field("name", "Customer Name"), Field("phone", "Phone number", type="phone", required = false))){go("book/any/"+it.str("id")+"/new")}
+        EditAction("Add Walk-in Customer", "walk_in", listOf(Field("name", "Customer Name"), Field("phone", "Phone number", type="phone", required = false))) {
+            text = ""
+            search = ""
+            page = 0
+        }
     }
     
     Remote("people", obj("search" to search, "page" to page, "tier" to tierFilter.ifBlank{null}, "inactive_days" to inactivity.ifBlank{null})){d->
@@ -148,17 +147,7 @@ import studio.laureltrim.domain.SalonRules
                     Text("Notes: " + c.str("preferences"), style=MaterialTheme.typography.bodyMedium, color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 
-                fun customerFields(c:JSONObject) = listOf(
-                    Field("name", "Full Name", c.str("display_name")),
-                    Field("phone", "Contact Phone", c.str("phone"), type="phone"),
-                    Field("email", "Email Address", c.str("email"), type="email", required=false),
-                    Field("birthday", "Date of Birth", c.str("birthday"), type="date", required=false),
-                    Field("billing_address", "Street Address", c.str("billing_address"), required=false),
-                    Field("billing_city", "City", c.str("billing_city"), required=false),
-                    Field("preferences", "Internal Notes & Preferences", c.str("preferences"), type="long", required=false)
-                )
-                
-                EditAction("Edit Customer Profile", "customer_edit", customerFields(c), extra=obj("id" to id))
+                EditAction("Edit Customer Profile", "customer_edit", crmCustomerFields(c), extra=obj("id" to id))
                 PhotoButton("customer", "customer_edit", id)
                 Action("Booking History"){go("history/"+id)}
             }

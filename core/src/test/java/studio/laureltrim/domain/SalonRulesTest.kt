@@ -43,6 +43,7 @@ class SalonRulesTest {
     }
     @Test fun stylistCanAdvanceAssignedCheckedInVisit() {
         assertEquals(listOf("in_progress"),SalonRules.visitTransitions("checked_in",false,true,false,false))
+        assertEquals(listOf("in_progress","cancelled"),SalonRules.visitTransitions("checked_in",true,false,false,false))
         assertTrue(SalonRules.visitTransitions("checked_in",false,false,false,false).isEmpty())
     }
     @Test fun customerCanCancelFutureVisit() {
@@ -81,5 +82,37 @@ class SalonRulesTest {
         assertEquals("Nadia · LT-4", SalonRules.payrollEmployeeLabel("Nadia", "LT-4", active = true))
         assertEquals("Nadia · LT-4 (Inactive)", SalonRules.payrollEmployeeLabel("Nadia", "LT-4", active = false))
         assertEquals("Nadia", SalonRules.payrollEmployeeLabel("Nadia", "", active = true))
+    }
+
+    @Test fun passwordValidationEnforcesMinimumTenCharsAndConfirmation() {
+        assertNull(SalonRules.passwordError(""))
+        assertNotNull(SalonRules.passwordError("short9999"))
+        assertNull(SalonRules.passwordError("StrongPass10"))
+        assertNotNull(SalonRules.passwordError("StrongPass10", "Different10"))
+        assertNull(SalonRules.passwordError("StrongPass10", "StrongPass10"))
+        assertNotNull(SalonRules.passwordError("a".repeat(129), "a".repeat(129)))
+        assertFalse(SalonRules.canSubmitPasswordChange("short9999", "short9999"))
+        assertFalse(SalonRules.canSubmitPasswordChange("StrongPass10", "Mismatch10"))
+        assertTrue(SalonRules.canSubmitPasswordChange("StrongPass10", "StrongPass10"))
+    }
+
+    @Test fun unreadBadgeFormattingCapsAtNinetyNinePlus() {
+        assertNull(SalonRules.unreadBadgeText(-1))
+        assertNull(SalonRules.unreadBadgeText(0))
+        assertEquals("1", SalonRules.unreadBadgeText(1))
+        assertEquals("99", SalonRules.unreadBadgeText(99))
+        assertEquals("99+", SalonRules.unreadBadgeText(100))
+    }
+
+    @Test fun photoSizingDownscalesLongEdgeAndNeverUpscales() {
+        assertEquals(1600 to 1200, SalonRules.photoTargetDimensions(4000, 3000))
+        assertEquals(1200 to 1600, SalonRules.photoTargetDimensions(3000, 4000))
+        assertEquals(800 to 600, SalonRules.photoTargetDimensions(800, 600))
+        assertEquals(1600 to 4, SalonRules.photoTargetDimensions(4000, 10))
+        assertEquals(2, SalonRules.photoSampleSize(4000, 3000))
+        assertEquals(4, SalonRules.photoSampleSize(8000, 6000))
+        assertEquals(1, SalonRules.photoSampleSize(1600, 1200))
+        assertEquals(listOf(82, 72, 62, 52, 42, 32), SalonRules.jpegQualitySteps())
+        assertTrue(SalonRules.MAX_PHOTO_UPLOAD_BYTES < 5_242_880)
     }
 }

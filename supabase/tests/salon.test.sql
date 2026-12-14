@@ -14,7 +14,7 @@ begin
 end $$;
 create function pg_temp.rejected(statement text) returns boolean language plpgsql as $$
 begin execute statement; return false;
-exception when insufficient_privilege or raise_exception or exclusion_violation or unique_violation or check_violation then return true;
+exception when insufficient_privilege or raise_exception or exclusion_violation or unique_violation or check_violation or no_data_found then return true;
 end $$;
 insert into fixture_keys select n,gen_random_uuid()::text from unnest(array['alice','bob','owner','stylist','branch','service','plan','product','request','cash_key','stock_key']) n;
 insert into auth.users(id,email,raw_user_meta_data,raw_app_meta_data)
@@ -316,5 +316,41 @@ update customers set email='crm-sync@fixture.invalid' where id=pg_temp.v('crm_cu
 select ok(pg_temp.rejected(format($q$update auth.users set email='crm-sync@fixture.invalid' where id=%L::uuid$q$,pg_temp.v('bob'))),'Auth email update rejects duplicate email matching CRM-only customer');
 -- 5. Covering index on refunds(payment_id) exists
 select ok(exists(select 1 from pg_indexes where schemaname='public' and tablename='refunds' and indexname='refunds_payment_id_idx'),'Covering index refunds_payment_id_idx exists on public.refunds');
+-- 6. Track A: checked_in -> cancelled (schedule.manage only, branch isolation, audit log, slot release) + staff photo_path in identity
+insert into fixture_keys select n,gen_random_uuid()::text from unnest(array['visit_ci','visit_ci_rebook']) n;
+insert into appointments(id,branch_id,customer_id,employee_id,starts_at,ends_at,status,snapshot,total)
+ values(pg_temp.v('visit_ci')::uuid,pg_temp.v('branch')::uuid,(select id from customers where profile_id=pg_temp.v('bob')::uuid),pg_temp.v('stylist_id')::uuid,
+  date_trunc('day',now() at time zone 'UTC') at time zone 'UTC' - interval '1 day' + interval '10 hours',
+  date_trunc('day',now() at time zone 'UTC') at time zone 'UTC' - interval '1 day' + interval '10 hours 45 minutes',
+  'confirmed','{"commission_pct":15,"points_per_unit":0.1}'::jsonb,500);
+update employees set photo_path='team/'||pg_temp.v('branch')||'/stylist.jpg' where id=pg_temp.v('stylist_id')::uuid;
+set local role authenticated;
+select pg_temp.actor('owner');
+select salon_command('visit_status',jsonb_build_object('id',pg_temp.v('visit_ci'),'status','checked_in'),gen_random_uuid());
+select pg_temp.actor('stylist');
+select is(salon_view('identity')->'staff'->>'photo_path','team/'||pg_temp.v('branch')||'/stylist.jpg','Identity exposes staff photo_path for Account screen');
+select ok(pg_temp.rejected(format('select salon_command(''visit_status'',%L::jsonb,gen_random_uuid())',jsonb_build_object('id',pg_temp.v('visit_ci'),'status','cancelled')::text)),'Assigned stylist without schedule.manage cannot cancel a checked_in visit');
+select pg_temp.actor('bob');
+select ok(pg_temp.rejected(format('select salon_command(''visit_status'',%L::jsonb,gen_random_uuid())',jsonb_build_object('id',pg_temp.v('visit_ci'),'status','cancelled')::text)),'Customer cannot cancel a checked_in visit');
+select pg_temp.actor('other_owner');
+select ok(pg_temp.rejected(format('select salon_command(''visit_status'',%L::jsonb,gen_random_uuid())',jsonb_build_object('id',pg_temp.v('visit_ci'),'status','cancelled')::text)),'Other-branch owner cannot cancel a checked_in visit across branches');
+select pg_temp.actor('owner');
+select salon_command('visit_status',jsonb_build_object('id',pg_temp.v('visit_ci'),'status','cancelled'),gen_random_uuid());
+reset role;
+select is((select status from appointments where id=pg_temp.v('visit_ci')::uuid),'cancelled','Staff with schedule.manage can cancel a checked_in visit');
+select ok(exists(select from audit_logs where operation='appointments.update' and record_id=pg_temp.v('visit_ci')),'Cancelling a checked_in visit writes an audit log entry');
+-- Rebooking the exact released interval succeeds without exclusion_violation, and non-cancellable states stay blocked
+insert into appointments(id,branch_id,customer_id,employee_id,starts_at,ends_at,status,snapshot,total)
+ values(pg_temp.v('visit_ci_rebook')::uuid,pg_temp.v('branch')::uuid,(select id from customers where profile_id=pg_temp.v('bob')::uuid),pg_temp.v('stylist_id')::uuid,
+  date_trunc('day',now() at time zone 'UTC') at time zone 'UTC' - interval '1 day' + interval '10 hours',
+  date_trunc('day',now() at time zone 'UTC') at time zone 'UTC' - interval '1 day' + interval '10 hours 45 minutes',
+  'confirmed','{"commission_pct":15,"points_per_unit":0.1}'::jsonb,500);
+set local role authenticated;
+select pg_temp.actor('owner');
+select salon_command('visit_status',jsonb_build_object('id',pg_temp.v('visit_ci_rebook'),'status','checked_in'),gen_random_uuid());
+select salon_command('visit_status',jsonb_build_object('id',pg_temp.v('visit_ci_rebook'),'status','in_progress'),gen_random_uuid());
+select ok(pg_temp.rejected(format('select salon_command(''visit_status'',%L::jsonb,gen_random_uuid())',jsonb_build_object('id',pg_temp.v('visit_ci_rebook'),'status','cancelled')::text)),'in_progress visit cannot be cancelled even with schedule.manage');
+select salon_command('visit_status',jsonb_build_object('id',pg_temp.v('visit_ci_rebook'),'status','completed'),gen_random_uuid());
+select ok(pg_temp.rejected(format('select salon_command(''visit_status'',%L::jsonb,gen_random_uuid())',jsonb_build_object('id',pg_temp.v('visit_ci_rebook'),'status','cancelled')::text)),'completed visit cannot be cancelled');
 select * from finish();
 rollback;

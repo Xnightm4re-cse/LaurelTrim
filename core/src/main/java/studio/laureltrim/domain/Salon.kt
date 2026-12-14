@@ -98,6 +98,61 @@ object SalonRules {
         return if (active) base else "$base (Inactive)"
     }
 
+    const val MIN_PASSWORD_LENGTH = 10
+    const val MAX_PASSWORD_LENGTH = 128
+    const val MAX_PHOTO_EDGE_PX = 1600
+    const val MAX_PHOTO_UPLOAD_BYTES = 4_500_000
+    const val DEFAULT_JPEG_QUALITY = 82
+
+    fun unreadBadgeText(count: Int): String? = when {
+        count <= 0 -> null
+        count > 99 -> "99+"
+        else -> count.toString()
+    }
+
+    fun passwordError(password: String, confirm: String = ""): String? = when {
+        password.isEmpty() -> null
+        password.length < MIN_PASSWORD_LENGTH -> "Password must be at least $MIN_PASSWORD_LENGTH characters."
+        password.length > MAX_PASSWORD_LENGTH -> "Password must be at most $MAX_PASSWORD_LENGTH characters."
+        confirm.isNotEmpty() && password != confirm -> "Passwords do not match."
+        else -> null
+    }
+
+    fun canSubmitPasswordChange(password: String, confirm: String): Boolean =
+        password.length in MIN_PASSWORD_LENGTH..MAX_PASSWORD_LENGTH && password == confirm
+
+    fun photoTargetDimensions(width: Int, height: Int, maxEdge: Int = MAX_PHOTO_EDGE_PX): Pair<Int, Int> {
+        require(width > 0 && height > 0 && maxEdge > 0) { "Invalid image dimensions" }
+        val longest = maxOf(width, height)
+        if (longest <= maxEdge) return width to height
+        return if (width >= height) {
+            maxEdge to maxOf(1, Math.round(height.toDouble() * maxEdge / width).toInt())
+        } else {
+            maxOf(1, Math.round(width.toDouble() * maxEdge / height).toInt()) to maxEdge
+        }
+    }
+
+    fun photoSampleSize(width: Int, height: Int, maxEdge: Int = MAX_PHOTO_EDGE_PX): Int {
+        require(width > 0 && height > 0 && maxEdge > 0) { "Invalid image dimensions" }
+        var sample = 1
+        while ((width / (sample * 2)) >= maxEdge || (height / (sample * 2)) >= maxEdge) {
+            sample *= 2
+        }
+        return sample
+    }
+
+    fun jpegQualitySteps(initial: Int = DEFAULT_JPEG_QUALITY, step: Int = 10, min: Int = 32): List<Int> {
+        require(initial in 1..100 && step > 0 && min in 1..initial)
+        return buildList {
+            var q = initial
+            while (q >= min) {
+                add(q)
+                q -= step
+            }
+            if (last() != min) add(min)
+        }
+    }
+
     fun visitTransitions(status: String, desk: Boolean, assigned: Boolean, customer: Boolean, future: Boolean): List<String> =
         when (status) {
             "pending" -> if (desk) listOf("confirmed", "cancelled") else if (customer && future) listOf("cancelled") else emptyList()
@@ -106,7 +161,11 @@ object SalonRules {
                 customer && future -> listOf("cancelled")
                 else -> emptyList()
             }
-            "checked_in" -> if (desk || assigned) listOf("in_progress") else emptyList()
+            "checked_in" -> when {
+                desk -> listOf("in_progress", "cancelled")
+                assigned -> listOf("in_progress")
+                else -> emptyList()
+            }
             "in_progress" -> if (desk || assigned) listOf("completed") else emptyList()
             else -> emptyList()
         }

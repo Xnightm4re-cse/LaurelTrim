@@ -140,9 +140,26 @@ val LocalScreen = staticCompositionLocalOf<ScreenState> { error("Salon state req
 @Composable fun Money(v:String) { Text(SalonRules.money(v,LocalScreen.current.currency),fontWeight=FontWeight.SemiBold) }
 @Composable fun Remote(section:String, input:JSONObject=obj(), content:@Composable (JSONObject)->Unit) {
     val model=LocalModel.current; val revision=LocalScreen.current.revision; var retry by remember { mutableIntStateOf(0) }
-    key(section,input.toString()) {
-        val result by produceState<Load<JSONObject>>(Load.Loading,revision,retry) {
-            value=try { Load.Ready(model.read(section,input)) } catch(e:Exception) { if(e is CancellationException) throw e; Load.Failed(model.handle(e)) }
+    val keyInput=input.toString()
+    key(section,keyInput) {
+        val initial=remember(section,keyInput) { model.peek(section,input) }
+        val result by produceState<Load<JSONObject>>(
+            initialValue = if (initial != null) Load.Ready(initial) else Load.Loading,
+            revision, retry
+        ) {
+            val hasData = value is Load.Ready
+            val silent = hasData && retry == 0
+            try {
+                val fresh = model.read(section, input, silent = silent)
+                value = Load.Ready(fresh)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if (e is ApiError && e.status == 401) {
+                    value = Load.Failed(model.handle(e))
+                } else if (!hasData) {
+                    value = Load.Failed(model.handle(e))
+                }
+            }
         }
         when(val r=result) {
             Load.Loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -163,8 +180,18 @@ val LocalScreen = staticCompositionLocalOf<ScreenState> { error("Salon state req
     val model=LocalModel.current; val state=LocalScreen.current
     val owner=state.identity.child(if(folder=="profile") "profile" else "branch").str("id")
     val launcher=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> uri?.let { model.upload(it,folder,owner,action,id) } }
-    Action("Choose photograph") { launcher.launch("image/*") }
+    Action(state.uploadStatus.ifBlank { "Choose photograph" }) { launcher.launch("image/*") }
 }
+
+fun crmCustomerFields(c: JSONObject = obj()) = listOf(
+    Field("name", "Full Name", c.str("display_name")),
+    Field("phone", "Contact Phone", c.str("phone"), type = "phone"),
+    Field("email", "Email Address", c.str("email"), type = "email", required = false),
+    Field("birthday", "Date of Birth", c.str("birthday"), type = "date", required = false),
+    Field("billing_address", "Street Address", c.str("billing_address"), required = false),
+    Field("billing_city", "City", c.str("billing_city"), required = false),
+    Field("preferences", "Internal Notes & Preferences", c.str("preferences"), type = "long", required = false)
+)
 
 data class Choice(val value:String,val label:String)
 data class Field(val key:String,val title:String,val initial:String="",val type:String="text",val options:List<Choice> = emptyList(),val required:Boolean=true)
@@ -206,7 +233,7 @@ fun List<JSONObject>.choices(key:String="name")=map { Choice(it.str("id"),it.str
 }
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun EditAction(label:String,action:String,fields:List<Field> = emptyList(),extra:JSONObject=obj(),detail:String="",
-                            complete:(JSONObject)->Unit={}) {
+                            onSubmitted:(JSONObject,JSONObject)->Unit={_,_->},complete:(JSONObject)->Unit={}) {
     val model=LocalModel.current; val state=LocalScreen.current
     var open by remember { mutableStateOf(false) }
     Action(label) { open=true }
@@ -260,7 +287,7 @@ fun List<JSONObject>.choices(key:String="name")=map { Choice(it.str("id"),it.str
                     else if(f.type in listOf("date","instant","time","choice","number","phone","email")) data.put(f.key,JSONObject.NULL)
                     else data.put(f.key,"")
                 }
-                model.command(action,data) { open=false;complete(it) }
+                model.command(action,data) { open=false;onSubmitted(data,it);complete(it) }
             }
             Spacer(Modifier.height(16.dp))
         }

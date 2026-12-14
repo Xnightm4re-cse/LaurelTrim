@@ -190,6 +190,16 @@ class ContractTests(unittest.TestCase):
     def test_refunds_payment_id_index_exists(self):
         self.assertIn("create index if not exists refunds_payment_id_idx on public.refunds(payment_id)", SCHEMA)
 
+    def test_checked_in_cancel_requires_schedule_manage_and_identity_exposes_staff_photo(self):
+        booking_body = _latest_function_body("private.change_booking")
+        self.assertIn("if a.status='checked_in' and target='cancelled' then", booking_body)
+        self.assertIn("perform private.require('schedule.manage',b.id);", booking_body)
+        self.assertIn("a.status='checked_in' and target in ('in_progress','cancelled')", booking_body)
+        self.assertIn("a.status='in_progress' and target='completed'", booking_body)
+        view_body = _latest_function_body("public.salon_view")
+        identity_section = view_body.split("if section='identity' then", 1)[1].split("elsif section='catalog' then", 1)[0]
+        self.assertIn("'photo_path',e.photo_path", identity_section)
+
     def test_both_apps_reference_the_same_library_and_distinct_packages(self):
         for folder, target in [("app","customer"),("apps/management","management")]:
             gradle = (ROOT / folder / "build.gradle.kts").read_text()

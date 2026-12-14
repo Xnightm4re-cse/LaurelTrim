@@ -42,4 +42,31 @@ class Appointments(private val gateway: BookingGateway) {
         require(total.signum() >= 0) { "Invalid quoted price" }
         return gateway.reserve(request, total)
     }
+
+    companion object {
+        fun canCancel(
+            status: String,
+            canManageSchedule: Boolean,
+            isCustomer: Boolean = false,
+            isFuture: Boolean = false
+        ): Boolean = when (status) {
+            "pending", "confirmed" -> canManageSchedule || (isCustomer && isFuture)
+            "checked_in" -> canManageSchedule
+            else -> false
+        }
+
+        fun availableTransitions(
+            status: String,
+            canManageSchedule: Boolean,
+            isAssignedStylist: Boolean,
+            isCustomer: Boolean,
+            isFuture: Boolean
+        ): List<String> = SalonRules.visitTransitions(
+            status = status,
+            desk = canManageSchedule,
+            assigned = isAssignedStylist,
+            customer = isCustomer,
+            future = isFuture
+        )
+    }
 }
