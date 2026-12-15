@@ -4,6 +4,12 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -16,8 +22,10 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -148,52 +156,127 @@ private data class Tab(val route:String,val label:String)
     val go:(String)->Unit={target->nav.navigate(target){launchSingleTop=true}}
     val snackbar=remember {SnackbarHostState()}
     val unreadBadge=SalonRules.unreadBadgeText(state.unreadCount)
+    val isDark=LocalSalonDarkTheme.current
+    val tabRoutes=remember(tabs) { tabs.map { it.route }.toSet() }
+    val hairlineColor=MaterialTheme.colorScheme.outline.copy(alpha=if(isDark) 0.24f else 0.30f)
     LaunchedEffect(state.message){if(state.message.isNotBlank()) {snackbar.showSnackbar(state.message);model.notice("")}}
-    Scaffold(containerColor=MaterialTheme.colorScheme.background,snackbarHost={SnackbarHost(snackbar)},topBar={
-        Surface(color=MaterialTheme.colorScheme.background) {
-            Column(Modifier.fillMaxWidth().statusBarsPadding()) {
-                val topLevel = route in tabs.map { it.route }
-                Row(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=3.dp),verticalAlignment=Alignment.CenterVertically) {
-                    if(!topLevel) {
-                        TextButton(onClick={nav.popBackStack()}){Text("Back")}
-                    } else {
-                        BrandLogo(size = BrandLogoSize.COMPACT, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text("LAUREL & TRIM",Modifier.weight(1f),fontFamily=FontFamily.Serif,letterSpacing=1.4.sp,fontSize=17.sp)
-                    TextButton(onClick={go("inbox")}) {
-                        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
-                            Text("Inbox")
-                            if(unreadBadge!=null) {
-                                Badge(
-                                    containerColor=MaterialTheme.colorScheme.primary,
-                                    contentColor=MaterialTheme.colorScheme.onPrimary
-                                ) { Text(unreadBadge) }
+    Scaffold(
+        containerColor=MaterialTheme.colorScheme.background,
+        snackbarHost={SnackbarHost(snackbar)},
+        topBar={
+            Surface(color=if(isDark) CharcoalBg else MaterialTheme.colorScheme.background) {
+                Column(Modifier.fillMaxWidth().statusBarsPadding()) {
+                    val topLevel = route in tabRoutes
+                    Row(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
+                        if(!topLevel) {
+                            TextButton(onClick={nav.popBackStack()}){Text("Back")}
+                        } else {
+                            BrandLogo(size = BrandLogoSize.COMPACT, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text("LAUREL & TRIM",Modifier.weight(1f),fontFamily=FontFamily.Serif,letterSpacing=1.4.sp,fontSize=17.sp)
+                        TextButton(onClick={go("inbox")}) {
+                            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+                                Text("Inbox")
+                                if(unreadBadge!=null) {
+                                    Badge(
+                                        containerColor=MaterialTheme.colorScheme.primary,
+                                        contentColor=MaterialTheme.colorScheme.onPrimary
+                                    ) { Text(unreadBadge) }
+                                }
                             }
                         }
+                        TextButton(onClick={go("account")}){Text("Account")}
                     }
-                    TextButton(onClick={go("account")}){Text("Account")}
+                    if(state.uploadStatus.isNotBlank()) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth(),color=MaterialTheme.colorScheme.primary)
+                        Text(
+                            state.uploadStatus,
+                            modifier=Modifier.padding(horizontal=16.dp,vertical=4.dp),
+                            style=MaterialTheme.typography.bodySmall,
+                            color=MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    HorizontalDivider(color=hairlineColor,thickness=1.dp)
                 }
-                if(state.uploadStatus.isNotBlank()) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth(),color=MaterialTheme.colorScheme.primary)
-                    Text(
-                        state.uploadStatus,
-                        modifier=Modifier.padding(horizontal=16.dp,vertical=4.dp),
-                        style=MaterialTheme.typography.bodySmall,
-                        color=MaterialTheme.colorScheme.primary
-                    )
+            }
+        },
+        floatingActionButton={
+            if(management && route=="home" && state.can("schedule.manage")) {
+                FloatingActionButton(
+                    onClick={go("book/any/self/new")},
+                    shape=CircleShape,
+                    containerColor=if(isDark) ChampagneGold else AntiqueBronze,
+                    contentColor=if(isDark) CharcoalBg else Color.White,
+                    elevation=FloatingActionButtonDefaults.elevation(defaultElevation=4.dp,pressedElevation=8.dp)
+                ) {
+                    Text("+",fontSize=24.sp,fontWeight=FontWeight.Light)
+                }
+            }
+        },
+        bottomBar={
+            Column(Modifier.fillMaxWidth()) {
+                HorizontalDivider(color=hairlineColor,thickness=1.dp)
+                NavigationBar(
+                    containerColor=if(isDark) CharcoalBg else Color.White,
+                    tonalElevation=0.dp
+                ) {
+                    tabs.forEach {tab->
+                        val selected=route==tab.route
+                        NavigationBarItem(
+                            selected=selected,
+                            onClick={nav.navigate(tab.route){
+                                popUpTo("home"){saveState=true};launchSingleTop=true;restoreState=true
+                            }},
+                            icon={TabIcon(tab.route)},
+                            label={Text(tab.label,fontWeight=if(selected) FontWeight.SemiBold else FontWeight.Normal)},
+                            colors=NavigationBarItemDefaults.colors(
+                                selectedIconColor=MaterialTheme.colorScheme.primary,
+                                selectedTextColor=MaterialTheme.colorScheme.primary,
+                                indicatorColor=MaterialTheme.colorScheme.primary.copy(alpha=if(isDark) 0.18f else 0.14f),
+                                unselectedIconColor=MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor=MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        )
+                    }
                 }
             }
         }
-    },bottomBar={
-        NavigationBar(containerColor=MaterialTheme.colorScheme.surface) {
-            tabs.forEach {tab->NavigationBarItem(selected=route==tab.route,onClick={nav.navigate(tab.route){
-                popUpTo("home"){saveState=true};launchSingleTop=true;restoreState=true
-            }},icon={TabIcon(tab.route)},label={Text(tab.label)})}
-        }
-    }) {padding->
+    ) {padding->
         Box(Modifier.padding(padding).fillMaxSize(),contentAlignment=Alignment.TopCenter) {
-            NavHost(nav,startDestination="home",modifier=Modifier.widthIn(max=800.dp).fillMaxWidth()) {
+            NavHost(
+                navController=nav,
+                startDestination="home",
+                modifier=Modifier.widthIn(max=800.dp).fillMaxWidth(),
+                enterTransition={
+                    if(initialState.destination.route in tabRoutes && targetState.destination.route in tabRoutes) {
+                        fadeIn(tween(200))+scaleIn(initialScale=0.985f,animationSpec=tween(200))
+                    } else {
+                        slideInHorizontally(SalonMotion.OffsetSpring){it/6}+fadeIn(tween(220))
+                    }
+                },
+                exitTransition={
+                    if(initialState.destination.route in tabRoutes && targetState.destination.route in tabRoutes) {
+                        fadeOut(tween(150))
+                    } else {
+                        slideOutHorizontally(SalonMotion.OffsetSpring){-it/8}+fadeOut(tween(160))
+                    }
+                },
+                popEnterTransition={
+                    if(initialState.destination.route in tabRoutes && targetState.destination.route in tabRoutes) {
+                        fadeIn(tween(200))+scaleIn(initialScale=0.985f,animationSpec=tween(200))
+                    } else {
+                        slideInHorizontally(SalonMotion.OffsetSpring){-it/6}+fadeIn(tween(220))
+                    }
+                },
+                popExitTransition={
+                    if(initialState.destination.route in tabRoutes && targetState.destination.route in tabRoutes) {
+                        fadeOut(tween(150))
+                    } else {
+                        slideOutHorizontally(SalonMotion.OffsetSpring){it/6}+fadeOut(tween(160))
+                    }
+                }
+            ) {
                 composable("home"){ Page { if(management) DeskHome(go) else CustomerHome(go) } }
                 composable("account"){Page {Account(management,go)}}
                 composable("inbox"){Page {Inbox()}}
@@ -235,7 +318,7 @@ private data class Tab(val route:String,val label:String)
     val passwordError = SalonRules.passwordError(newPassword)
     val confirmError = if (confirmPassword.isNotEmpty() && newPassword != confirmPassword) "Passwords do not match." else null
     val canSubmit = SalonRules.canSubmitPasswordChange(newPassword, confirmPassword)
-    ModalBottomSheet(onDismissRequest={ if(!state.busy) open=false },sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
+    ModalBottomSheet(onDismissRequest={ if(!state.busy) open=false },sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),containerColor=MaterialTheme.colorScheme.surfaceContainer) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(horizontal=22.dp,vertical=12.dp),
             verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Section("Change password")

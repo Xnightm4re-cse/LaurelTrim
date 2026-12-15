@@ -7,6 +7,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -14,40 +15,310 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.math.BigDecimal
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import org.json.JSONObject
 import studio.laureltrim.contract.*
 import studio.laureltrim.domain.SalonRules
 
+private data class DeskTile(
+    val title: String,
+    val subtitle: String,
+    val glyph: SalonGlyphType,
+    val accent: Boolean = false,
+    val route: String
+)
+
 @Composable fun DeskHome(go:(String)->Unit) {
-    val s=LocalScreen.current;val staff=s.identity.child("staff");val today=LocalDate.now(s.zone)
-    Hero(
-        eyebrow = staff.str("employee_code"),
-        title = "Welcome, "+staff.str("name").substringBefore(' '),
-        detail = s.identity.rows("roles").joinToString {it.str("title")},
-        emblem = { BrandLogo(size = BrandLogoSize.MEDIUM, contentDescription = null) }
-    )
-    Section("Today’s appointments")
-    Remote("visits",obj("from" to today.toString(),"to" to today.toString())) {d->
-        val visits=d.rows("visits")
-        if(visits.isEmpty()) Empty("No appointments scheduled for today.")
-        visits.take(6).forEach{v->Panel{Detail(SalonRules.time(v.str("starts_at"),s.zone,"HH:mm")+" · "+v.str("service"),v.str("customer")+" · "+SalonRules.label(v.str("status")))}}
+    val s=LocalScreen.current
+    val staff=s.identity.child("staff")
+    val today=LocalDate.now(s.zone)
+    val todayInput=remember(today) { obj("from" to today.toString(),"to" to today.toString()) }
+    val dateLabel=remember(today) { today.format(DateTimeFormatter.ofPattern("EEE, d MMM", Locale.ROOT)) }
+    val code=staff.str("employee_code")
+    val eyebrow=if(code.isNotBlank()) "$code · $dateLabel" else dateLabel
+
+    StaggeredEntrance(0) {
+        Hero(
+            eyebrow = eyebrow,
+            title = "Welcome, " + staff.str("name").substringBefore(' '),
+            detail = s.identity.rows("roles").joinToString { it.str("title") },
+            emblem = { BrandLogo(size = BrandLogoSize.MEDIUM, contentDescription = null) }
+        )
     }
-    Primary("Open calendar"){go("calendar")}
-    if(s.can("finance.read")) {
-        Remote("report",obj("from" to today.toString(),"to" to today.toString())){r->Panel{
-            Detail("Daily revenue");Money(r.str("revenue"));Text("This month · "+SalonRules.money(r.str("current_month_revenue"),s.currency));Text("Total revenue · "+SalonRules.money(r.str("lifetime_revenue"),s.currency));Text(r.str("completed")+" visits completed · "+r.str("low_stock")+" stock alerts");Action("Business reports"){go("reports")}
-        }}
+
+    StaggeredEntrance(1) {
+        Remote("visits", todayInput) { d ->
+            val visits = d.rows("visits")
+            val activeCount = visits.count { it.str("status") in setOf("confirmed", "checked_in", "in_progress") }
+            val completedCount = visits.count { it.str("status") == "completed" }
+            if (s.can("finance.read")) {
+                Remote("report", todayInput) { r ->
+                    val lowStock = r.optInt("low_stock")
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        StatCard(
+                            label = "Bookings",
+                            value = visits.size.toString(),
+                            glyph = SalonGlyphType.BOOKINGS,
+                            subtitle = "$activeCount active",
+                            onClick = { go("calendar") },
+                            modifier = Modifier.weight(1f)
+                        )
+                        StatCard(
+                            label = "Revenue",
+                            value = SalonRules.money(r.str("revenue"), s.currency),
+                            glyph = SalonGlyphType.WALLET,
+                            subtitle = "${r.str("completed")} done",
+                            highlight = true,
+                            onClick = { go("reports") },
+                            modifier = Modifier.weight(1f)
+                        )
+                        StatCard(
+                            label = "Stock",
+                            value = lowStock.toString(),
+                            glyph = SalonGlyphType.ALERT,
+                            subtitle = if (lowStock == 1) "1 alert" else "alerts",
+                            highlight = lowStock > 0,
+                            onClick = { go("stock") },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            } else {
+                Remote("shift") { shiftData ->
+                    val clockedIn = shiftData.optBoolean("clocked_in")
+                    val shiftToday = shiftData.rows("schedules").firstOrNull {
+                        it.str("employee_id") == s.staffId && it.optInt("weekday") == today.dayOfWeek.value
+                    }
+                    val shiftHours = shiftToday?.let {
+                        SalonRules.formatShiftTime(it.str("opens")) + "–" + SalonRules.formatShiftTime(it.str("closes"))
+                    } ?: "Tap to view"
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        StatCard(
+                            label = "Bookings",
+                            value = visits.size.toString(),
+                            glyph = SalonGlyphType.BOOKINGS,
+                            subtitle = "$activeCount active",
+                            onClick = { go("calendar") },
+                            modifier = Modifier.weight(1f)
+                        )
+                        StatCard(
+                            label = "Completed",
+                            value = completedCount.toString(),
+                            glyph = SalonGlyphType.CHECK_IN,
+                            subtitle = "Today",
+                            onClick = { go("calendar") },
+                            modifier = Modifier.weight(1f)
+                        )
+                        StatCard(
+                            label = "My shift",
+                            value = if (clockedIn) "On duty" else "Off duty",
+                            glyph = SalonGlyphType.CLOCK,
+                            subtitle = shiftHours,
+                            highlight = clockedIn,
+                            onClick = { go("shift") },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
     }
-    Remote("shift"){data->Panel {Detail("Your shift",if(data.optBoolean("clocked_in")) "Clocked in" else "Clocked out")
-        data.rows("schedules").filter{it.str("employee_id")==s.staffId && it.optInt("weekday")==today.dayOfWeek.value}.forEach{Text(it.str("opens")+" – "+it.str("closes"))}
-        Action("Attendance & leave"){go("shift")}
-    }}
+
+    val tiles = remember(s.identity) {
+        buildList {
+            if (s.can("schedule.manage")) {
+                add(DeskTile("New Booking", "Schedule or walk-in", SalonGlyphType.BOOK_PLUS, accent = true, route = "book/any/self/new"))
+            }
+            add(DeskTile("Calendar", "Check in & queue", SalonGlyphType.CHECK_IN, route = "calendar"))
+            if (s.can("crm.read") || s.can("crm.manage")) {
+                add(DeskTile("Customers", "Client profiles & CRM", SalonGlyphType.CLIENT_PLUS, route = "people"))
+            }
+            if (s.can("inventory.read") || s.can("inventory.manage")) {
+                add(DeskTile("Inventory", "Stock & supplies", SalonGlyphType.INVENTORY, route = "stock"))
+            }
+            if (s.can("finance.read")) {
+                add(DeskTile("Reports", "Daily & monthly BDT", SalonGlyphType.REPORTS, route = "reports"))
+            }
+            add(DeskTile("My Shift", "Clock in & schedule", SalonGlyphType.CLOCK, route = "shift"))
+        }.take(4)
+    }
+
+    StaggeredEntrance(2) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Section("Quick actions")
+            tiles.chunked(2).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    row.forEach { tile ->
+                        QuickActionTile(
+                            title = tile.title,
+                            subtitle = tile.subtitle,
+                            glyph = tile.glyph,
+                            accent = tile.accent,
+                            onClick = { go(tile.route) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (row.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+
+    var filterIndex by rememberSaveable { mutableIntStateOf(0) }
+    StaggeredEntrance(3) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Section("Upcoming Bookings")
+                TextButton(onClick = { go("calendar") }) { Text("View all") }
+            }
+            SegmentedToggle(
+                options = listOf("Upcoming", "All today"),
+                selectedIndex = filterIndex,
+                onSelect = { filterIndex = it }
+            )
+            Remote("visits", todayInput) { d ->
+                val visits = d.rows("visits")
+                val shown = if (filterIndex == 0) {
+                    visits.filter { it.str("status") in setOf("confirmed", "checked_in", "in_progress") }
+                } else {
+                    visits
+                }
+                if (shown.isEmpty()) {
+                    TactileCard {
+                        Empty(if (filterIndex == 0) "No upcoming appointments remaining today." else "No appointments scheduled for today.")
+                    }
+                }
+                shown.take(6).forEach { v ->
+                    val status = v.str("status")
+                    val activeVisit = status == "checked_in" || status == "in_progress"
+                    TactileCard(
+                        onClick = { go("calendar") },
+                        active = activeVisit,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Column(
+                                Modifier.width(56.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    SalonRules.time(v.str("starts_at"), s.zone, "HH:mm"),
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = if (activeVisit) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    SalonRules.label(status),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (activeVisit) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Box(
+                                Modifier
+                                    .width(2.dp)
+                                    .height(44.dp)
+                                    .clip(MaterialTheme.shapes.extraSmall)
+                                    .background(
+                                        if (activeVisit) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                                    )
+                            )
+                            Column(
+                                Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    v.str("customer"),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    v.str("service"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                VisitProgressStepper(status = status, compact = true)
+                            }
+                            SalonGlyph(
+                                SalonGlyphType.CHEVRON,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    StaggeredEntrance(4) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (s.can("finance.read")) {
+                Remote("report", todayInput) { r ->
+                    TactileCard(onClick = { go("reports") }) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Detail("Revenue overview")
+                            Text("Reports ›", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        }
+                        Text("This month · " + SalonRules.money(r.str("current_month_revenue"), s.currency))
+                        Text(
+                            "Total revenue · " + SalonRules.money(r.str("lifetime_revenue"), s.currency),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            }
+            Remote("shift") { data ->
+                TactileCard(onClick = { go("shift") }) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Detail("Your shift", if (data.optBoolean("clocked_in")) "Clocked in" else "Clocked out")
+                        Text("Attendance ›", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    }
+                    data.rows("schedules").filter { it.str("employee_id") == s.staffId && it.optInt("weekday") == today.dayOfWeek.value }.forEach {
+                        Text(
+                            SalonRules.formatShiftTime(it.str("opens")) + " – " + SalonRules.formatShiftTime(it.str("closes")),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(72.dp))
+        }
+    }
 }
 @Composable fun Tools(go:(String)->Unit) {
     val s=LocalScreen.current; Section("Salon operations")
@@ -236,7 +507,7 @@ import studio.laureltrim.domain.SalonRules
         nextQty!=null && nextQty.signum()<0 -> "Stock cannot drop below zero (available: "+currentQty.stripTrailingZeros().toPlainString()+")."
         else -> null
     }
-    ModalBottomSheet(onDismissRequest={ if(!state.busy) open=false },sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
+    ModalBottomSheet(onDismissRequest={ if(!state.busy) open=false },sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),containerColor=MaterialTheme.colorScheme.surfaceContainer) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(horizontal=22.dp,vertical=12.dp),
             verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Section("Record movement")
