@@ -18,6 +18,16 @@
 }
 -keep class studio.laureltrim.data.SalonMessagingService { *; }
 
+# R8 full mode: preserve reflectively instantiated no-arg constructors for Room (WorkManager's
+# WorkDatabase_Impl) and Firebase ComponentRegistrar implementations whose bundled consumer rules
+# keep only the class name without <init>().
+-keep class * extends androidx.room.RoomDatabase {
+    <init>();
+}
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
+    <init>();
+}
+
 # Jetpack Compose & ViewModel state holders
 -keep class studio.laureltrim.presentation.ScreenState { *; }
 -keep enum studio.laureltrim.presentation.Gate { *; }
