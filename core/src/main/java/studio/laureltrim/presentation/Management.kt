@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -398,39 +399,360 @@ fun Tools(go: (String) -> Unit) {
         }
     }
 }
-@Composable fun Shift() {
-    val s=LocalScreen.current;val model=LocalModel.current;var page by rememberSaveable{mutableIntStateOf(0)}
+@Composable
+fun Shift() {
+    val s = LocalScreen.current; val model = LocalModel.current
+    val isDark = LocalSalonDarkTheme.current
+    val today = LocalDate.now(s.zone)
+    val staff = s.identity.child("staff")
+    var page by rememberSaveable { mutableIntStateOf(0) }
+    var confirmClockOut by remember { mutableStateOf(false) }
+
+    val emerald = if (isDark) Color(0xFF2E9E6B) else Color(0xFF1E7E52)
+    val goldAccent = if (isDark) ChampagneGold else AntiqueBronze
+    val crimson = if (isDark) Color(0xFFE06C75) else Color(0xFFB3261E)
+
     Section("My shift")
-    Remote("shift",obj("page" to page)){d->
-        val inside=d.optBoolean("clocked_in")
-        Panel{Detail(s.identity.child("staff").str("name"),if(inside) "Clocked in" else "Clocked out")
-            Primary(if(inside) "Clock out" else "Clock in"){model.command("clock",obj("direction" to if(inside) "out" else "in"))}}
-        Section("This month");Panel {Detail(d.str("month_completed")+" completed services");Text("Commission");Money(d.str("commission"))
-            val pay=s.identity.child("staff").str("salary");if(pay.isNotBlank()){Text("Base salary");Money(pay)}}
-        Section("Upcoming assignments")
-        val today=LocalDate.now(s.zone)
-        Remote("visits",obj("from" to today.toString(),"own" to true)){upcoming->
-            val visits=upcoming.rows("visits").filter{it.str("status") in listOf("confirmed","pending") && java.time.Instant.parse(it.str("ends_at")).isAfter(java.time.Instant.now())}.take(5)
-            if(visits.isEmpty()) Empty("No upcoming assignments.")
-            visits.forEach{v->Detail(v.str("service"),v.str("customer")+" · "+SalonRules.time(v.str("starts_at"),s.zone))}
-        }
-        Section("Working schedule")
-        d.rows("schedules").filter{it.str("employee_id")==s.staffId}.forEach{Text(java.time.DayOfWeek.of(it.optInt("weekday")).name.lowercase().replaceFirstChar(Char::uppercase)+" · "+it.str("opens")+" – "+it.str("closes"))}
-        Section("Attendance");val logs=d.rows("attendance")
-        if(logs.isEmpty()) Empty("No time entries yet.")
-        logs.forEach{a->Panel{Detail(a.str("name"),SalonRules.time(a.str("clock_in"),s.zone)+" – "+a.str("clock_out").takeIf{it.isNotBlank()}?.let{SalonRules.time(it,s.zone)}.orEmpty())
-            if(s.can("attendance.manage")) EditAction("Correct time entry","attendance_edit",listOf(Field("clock_in","Clock in",a.str("clock_in"),"instant"),
-                Field("clock_out","Clock out",a.str("clock_out"),"instant",required=false)),obj("id" to a.str("id")))
-        }}
-        Section("Leave");EditAction("Request leave","leave",listOf(Field("starts","First day",type="date"),Field("ends","Last day",type="date"),Field("reason","Reason")))
-        val leaves=d.rows("leave")
-        leaves.forEach{l->Panel{Detail(l.str("name")+" · "+SalonRules.label(l.str("status")),l.str("starts")+" – "+l.str("ends"));Text(l.str("reason"))
-            if(s.can("attendance.manage") && l.str("status")=="pending") {
-                EditAction("Approve leave","leave_decide",extra=obj("id" to l.str("id"),"status" to "approved"))
-                EditAction("Decline leave","leave_decide",extra=obj("id" to l.str("id"),"status" to "declined"))
+    Remote("shift", obj("page" to page)) { d ->
+        val inside = d.optBoolean("clocked_in")
+        val logs = d.rows("attendance")
+        val activeLog = logs.firstOrNull { it.str("employee_id") == s.staffId && it.str("clock_out").isBlank() }
+        val mySchedules = d.rows("schedules").filter { it.str("employee_id") == s.staffId }
+            .sortedWith(compareBy<JSONObject> { it.optInt("weekday") }.thenBy { it.str("opens") })
+        val todayShift = mySchedules.firstOrNull { it.optInt("weekday") == today.dayOfWeek.value }
+
+        StaggeredEntrance(0) {
+            TactileCard(active = inside, contentPadding = PaddingValues(16.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        staff.str("name").ifBlank { "My shift" },
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (inside) emerald.copy(alpha = if (isDark) 0.18f else 0.12f) else MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(
+                            1.dp,
+                            if (inside) emerald.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                        )
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (inside) emerald else MaterialTheme.colorScheme.onSurfaceVariant)
+                            )
+                            Text(
+                                text = if (inside) "Clocked in" else "Off shift",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (inside) emerald else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                if (inside && activeLog != null && activeLog.str("clock_in").isNotBlank()) {
+                    Text(
+                        "On shift since " + SalonRules.time(activeLog.str("clock_in"), s.zone, "HH:mm"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = emerald
+                    )
+                }
+
+                Text(
+                    text = if (todayShift != null) {
+                        "Today’s shift · " + SalonRules.formatShiftTime(todayShift.str("opens")) + " – " + SalonRules.formatShiftTime(todayShift.str("closes"))
+                    } else {
+                        "No shift scheduled today"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Spacer(Modifier.height(2.dp))
+                if (inside) {
+                    Primary("Clock out", modifier = Modifier.fillMaxWidth()) { confirmClockOut = true }
+                } else {
+                    Primary("Clock in", modifier = Modifier.fillMaxWidth()) {
+                        model.command("clock", obj("direction" to "in"))
+                    }
+                }
             }
-        }}
-        Pager(page,maxOf(leaves.size,logs.size)){page=it}
+        }
+
+        if (confirmClockOut) {
+            AlertDialog(
+                onDismissRequest = { if (!s.busy) confirmClockOut = false },
+                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                title = { Text("Clock out") },
+                text = { Text("End your active shift now? You can clock back in later if needed.") },
+                confirmButton = {
+                    Button(
+                        enabled = !s.busy,
+                        onClick = {
+                            model.command("clock", obj("direction" to "out")) { confirmClockOut = false }
+                        }
+                    ) { Text("Clock out") }
+                },
+                dismissButton = {
+                    TextButton(enabled = !s.busy, onClick = { confirmClockOut = false }) { Text("Cancel") }
+                }
+            )
+        }
+
+        StaggeredEntrance(1) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Section("This month")
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    StatCard(
+                        label = "Completed",
+                        value = d.str("month_completed").ifBlank { "0" },
+                        glyph = SalonGlyphType.CHECK_IN,
+                        subtitle = "This month",
+                        modifier = Modifier.weight(1f)
+                    )
+                    StatCard(
+                        label = "Commission",
+                        value = SalonRules.money(d.str("commission"), s.currency),
+                        glyph = SalonGlyphType.WALLET,
+                        subtitle = "This month",
+                        highlight = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                val pay = staff.str("salary")
+                if (pay.isNotBlank()) {
+                    TactileCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Base salary", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Money(pay)
+                        }
+                    }
+                }
+            }
+        }
+
+        StaggeredEntrance(2) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Section("Upcoming assignments")
+                Remote("visits", obj("from" to today.toString(), "own" to true)) { upcoming ->
+                    val visits = upcoming.rows("visits")
+                        .filter {
+                            it.str("status") in listOf("confirmed", "pending", "checked_in", "in_progress") &&
+                                java.time.Instant.parse(it.str("ends_at")).isAfter(java.time.Instant.now())
+                        }
+                        .take(5)
+                    if (visits.isEmpty()) {
+                        TactileCard { Empty("No upcoming assignments.") }
+                    } else {
+                        visits.forEach { v ->
+                            val status = v.str("status")
+                            val activeVisit = status == "checked_in" || status == "in_progress"
+                            TactileCard(
+                                active = activeVisit,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Column(Modifier.width(56.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            SalonRules.time(v.str("starts_at"), s.zone, "HH:mm"),
+                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontFeatureSettings = "tnum"
+                                            ),
+                                            color = if (activeVisit) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            SalonRules.time(v.str("starts_at"), s.zone, "d MMM"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Box(
+                                        Modifier
+                                            .width(2.dp)
+                                            .height(42.dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(
+                                                if (activeVisit) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                                            )
+                                    )
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(v.str("service"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            v.str("customer") + " · " + SalonRules.label(status),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        VisitProgressStepper(status = status, compact = true)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        StaggeredEntrance(3) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Section("Working schedule")
+                TactileCard {
+                    if (mySchedules.isEmpty()) {
+                        Empty("No weekly schedule configured.")
+                    } else {
+                        mySchedules.forEach { w ->
+                            val dayName = DayOfWeek.of(w.optInt("weekday")).name.lowercase(Locale.ROOT)
+                                .replaceFirstChar(Char::uppercase)
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(dayName, style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    SalonRules.formatShiftTime(w.str("opens")) + " – " + SalonRules.formatShiftTime(w.str("closes")),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Section("Attendance")
+                if (logs.isEmpty()) {
+                    TactileCard { Empty("No time entries yet.") }
+                } else {
+                    logs.forEach { a ->
+                        TactileCard {
+                            val clockOut = a.str("clock_out").takeIf { it.isNotBlank() }?.let { SalonRules.time(it, s.zone) } ?: "Active"
+                            Detail(a.str("name"), SalonRules.time(a.str("clock_in"), s.zone) + " – " + clockOut)
+                            if (s.can("attendance.manage")) {
+                                EditAction(
+                                    "Correct time entry",
+                                    "attendance_edit",
+                                    listOf(
+                                        Field("clock_in", "Clock in", a.str("clock_in"), "instant"),
+                                        Field("clock_out", "Clock out", a.str("clock_out"), "instant", required = false)
+                                    ),
+                                    obj("id" to a.str("id"))
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val leaves = d.rows("leave")
+        StaggeredEntrance(4) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Section("Leave")
+                EditAction(
+                    label = "Request leave",
+                    action = "leave",
+                    fields = listOf(
+                        Field("starts", "First day", type = "date"),
+                        Field("ends", "Last day", type = "date"),
+                        Field("reason", "Reason")
+                    ),
+                    trigger = { onClick ->
+                        GoldOutlinedAction("Request leave", modifier = Modifier.fillMaxWidth(), click = onClick)
+                    }
+                )
+                if (leaves.isEmpty()) {
+                    TactileCard { Empty("No leave requests.") }
+                } else {
+                    leaves.forEach { l ->
+                        val lStatus = l.str("status").lowercase(Locale.ROOT)
+                        val badgeColor = when (lStatus) {
+                            "approved" -> emerald
+                            "pending" -> goldAccent
+                            else -> crimson
+                        }
+                        TactileCard(
+                            modifier = Modifier.animateContentSize(SalonMotion.IntSizeSpring),
+                            active = lStatus == "pending"
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(l.str("name"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = badgeColor.copy(alpha = if (isDark) 0.18f else 0.12f),
+                                    border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.50f))
+                                ) {
+                                    Text(
+                                        SalonRules.label(lStatus),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = badgeColor
+                                    )
+                                }
+                            }
+                            Text(
+                                l.str("starts") + " – " + l.str("ends"),
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(l.str("reason"), style = MaterialTheme.typography.bodyMedium)
+                            if (s.can("attendance.manage") && lStatus == "pending") {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Box(Modifier.weight(1f)) {
+                                        EditAction(
+                                            label = "Approve leave",
+                                            action = "leave_decide",
+                                            extra = obj("id" to l.str("id"), "status" to "approved"),
+                                            trigger = { onClick ->
+                                                Primary("Approve", modifier = Modifier.fillMaxWidth(), click = onClick)
+                                            }
+                                        )
+                                    }
+                                    Box(Modifier.weight(1f)) {
+                                        EditAction(
+                                            label = "Decline leave",
+                                            action = "leave_decide",
+                                            extra = obj("id" to l.str("id"), "status" to "declined"),
+                                            trigger = { onClick ->
+                                                DestructiveAction("Decline", modifier = Modifier.fillMaxWidth(), click = onClick)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Pager(page, maxOf(leaves.size, logs.size)) { page = it }
+            }
+        }
     }
 }
 @Composable fun People(go:(String)->Unit) {
