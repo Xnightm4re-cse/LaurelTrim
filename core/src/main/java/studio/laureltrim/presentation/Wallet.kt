@@ -1,7 +1,11 @@
 package studio.laureltrim.presentation
 
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -28,6 +32,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import studio.laureltrim.contract.*
+import studio.laureltrim.core.R
 import studio.laureltrim.domain.SalonRules
 
 @Composable private fun MembershipCard() {
@@ -131,8 +136,23 @@ import studio.laureltrim.domain.SalonRules
                     val doc=PdfDocument()
                     try {
                         val page=doc.startPage(PdfDocument.PageInfo.Builder(595,842,1).create());val brush=Paint(Paint.ANTI_ALIAS_FLAG)
+                        val logo=runCatching { BitmapFactory.decodeResource(context.resources,R.drawable.laurel_trim_logo) }.getOrNull()
+                        val titleX=if(logo!=null) {
+                            val dst=Rect(48,46,96,94)
+                            val clip=Path().apply { addOval(RectF(48f,46f,96f,94f),Path.Direction.CW) }
+                            page.canvas.save()
+                            page.canvas.clipPath(clip)
+                            page.canvas.drawBitmap(logo,null,dst,Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                            page.canvas.restore()
+                            val ring=Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                style=Paint.Style.STROKE; strokeWidth=1.5f; color=android.graphics.Color.rgb(214,173,101)
+                            }
+                            page.canvas.drawCircle(72f,70f,24f,ring)
+                            if(!logo.isRecycled) logo.recycle()
+                            108f
+                        } else 48f
                         brush.color=android.graphics.Color.rgb(32,40,32);brush.textSize=30f
-                        page.canvas.drawText("LAUREL & TRIM",48f,80f,brush);brush.textSize=18f
+                        page.canvas.drawText("LAUREL & TRIM",titleX,80f,brush);brush.textSize=18f
                         page.canvas.drawText(documentLabel,48f,128f,brush);brush.textSize=12f
                         val lines=listOf("Invoice  "+payment.str("id"),"Issued  "+payment.str("paid_at",payment.str("created_at")),"Customer  "+payment.str("customer"),
                             "Item  "+payment.str("label"),"Tender  "+SalonRules.label(payment.str("method")),"Status  "+SalonRules.label(payment.str("status")),

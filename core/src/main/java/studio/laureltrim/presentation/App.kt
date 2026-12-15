@@ -29,10 +29,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.*
 import java.time.LocalDate
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.VisualTransformation
 import studio.laureltrim.contract.*
-import studio.laureltrim.core.R
 import studio.laureltrim.domain.SalonRules
 
 @Composable fun SalonApp(model:SalonViewModel, management:Boolean) {
@@ -69,19 +67,11 @@ import studio.laureltrim.domain.SalonRules
             horizontalAlignment=Alignment.CenterHorizontally,
             verticalArrangement=Arrangement.spacedBy(10.dp)) {
             
-            // Full Official Laurel & Trim Brand Logo Artwork (framed on charcoal surface for both Light & Dark themes)
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = CharcoalBg,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.laurel_trim_logo_full),
-                    contentDescription = "Laurel & Trim Gents Parlour Logo",
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp).heightIn(max = 220.dp),
-                    contentScale = androidx.compose.ui.layout.ContentScale.Fit
-                )
-            }
+            BrandLogo(
+                size = BrandLogoSize.HERO,
+                customSize = 104.dp,
+                contentDescription = "Laurel & Trim Gents Parlour Logo"
+            )
 
             Hero(if(management) "Salon Desk" else "Your Studio",
                 if(management) "Staff & Management Portal" else "Appointments & Membership",
@@ -162,8 +152,14 @@ private data class Tab(val route:String,val label:String)
     Scaffold(containerColor=MaterialTheme.colorScheme.background,snackbarHost={SnackbarHost(snackbar)},topBar={
         Surface(color=MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxWidth().statusBarsPadding()) {
+                val topLevel = route in tabs.map { it.route }
                 Row(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=3.dp),verticalAlignment=Alignment.CenterVertically) {
-                    if(route !in tabs.map {it.route}) TextButton(onClick={nav.popBackStack()}){Text("Back")}
+                    if(!topLevel) {
+                        TextButton(onClick={nav.popBackStack()}){Text("Back")}
+                    } else {
+                        BrandLogo(size = BrandLogoSize.COMPACT, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                    }
                     Text("LAUREL & TRIM",Modifier.weight(1f),fontFamily=FontFamily.Serif,letterSpacing=1.4.sp,fontSize=17.sp)
                     TextButton(onClick={go("inbox")}) {
                         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
@@ -304,7 +300,12 @@ private data class Tab(val route:String,val label:String)
             val photoPath=staff.str("photo_path").ifBlank { p.str("photo_path") }
             Photo(photoPath,staffName.ifBlank { "Staff photograph" })
             val subtitle=listOf(staff.str("employee_code"),staff.str("designation")).filter(String::isNotBlank).joinToString(" · ")
-            Detail(staffName,subtitle)
+            Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                BrandLogo(size = BrandLogoSize.MEDIUM, customSize = 34.dp, contentDescription = "Laurel & Trim emblem")
+                Column(Modifier.weight(1f), verticalArrangement=Arrangement.spacedBy(2.dp)) {
+                    Detail(staffName,subtitle)
+                }
+            }
             if(staff.str("employee_code").isNotBlank()) Text("Employee ID · "+staff.str("employee_code"),style=MaterialTheme.typography.bodySmall)
             if(roleTitles.isNotEmpty()) Text("Role · "+roleTitles.joinToString(", "))
             if(branch.str("name").isNotBlank()) Text("Branch · "+branch.str("name"))

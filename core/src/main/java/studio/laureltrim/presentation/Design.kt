@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -21,6 +22,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -28,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -39,9 +42,11 @@ import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 import studio.laureltrim.contract.*
+import studio.laureltrim.core.R
 import studio.laureltrim.domain.SalonRules
 
 val CharcoalBg = Color(0xFF0B0B0D)
+val BrandLogoBg = Color(0xFF030405)
 val GraphiteSurface = Color(0xFF151518)
 val ElevatedSurface = Color(0xFF1D1D21)
 val ChampagneGold = Color(0xFFD6AD65)
@@ -91,6 +96,38 @@ val LocalScreen = staticCompositionLocalOf<ScreenState> { error("Salon state req
     ), content=content)
 }
 
+enum class BrandLogoSize(val dp: Dp, val borderWidth: Dp) {
+    COMPACT(24.dp, 1.dp),
+    MEDIUM(36.dp, 1.25.dp),
+    HERO(104.dp, 1.75.dp)
+}
+
+@Composable
+fun BrandLogo(
+    size: BrandLogoSize = BrandLogoSize.MEDIUM,
+    modifier: Modifier = Modifier,
+    customSize: Dp = size.dp,
+    contentDescription: String? = "Laurel & Trim Logo"
+) {
+    val borderColor = ChampagneGold.copy(alpha = if (isSystemInDarkTheme()) 0.72f else 0.88f)
+    Surface(
+        modifier = modifier.size(customSize),
+        shape = CircleShape,
+        color = BrandLogoBg,
+        border = BorderStroke(size.borderWidth, borderColor),
+        tonalElevation = 0.dp
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.laurel_trim_logo),
+            contentDescription = contentDescription,
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(CircleShape),
+            contentScale = ContentScale.Crop
+        )
+    }
+}
+
 @Composable fun Botanical(modifier: Modifier = Modifier) {
     Canvas(modifier) {
         val w=size.width; val h=size.height
@@ -106,12 +143,23 @@ val LocalScreen = staticCompositionLocalOf<ScreenState> { error("Salon state req
         }
     }
 }
-@Composable fun Hero(eyebrow: String,title: String,detail: String, action: (@Composable ()->Unit)?=null) {
+@Composable fun Hero(
+    eyebrow: String,
+    title: String,
+    detail: String,
+    emblem: (@Composable () -> Unit)? = null,
+    action: (@Composable ()->Unit)? = null
+) {
     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Ink)) {
         Botanical(Modifier.align(Alignment.CenterEnd).width(118.dp).height(156.dp))
-        Column(Modifier.padding(24.dp).fillMaxWidth(.78f),verticalArrangement=Arrangement.spacedBy(9.dp)) {
-            Text(eyebrow.uppercase(),color=Gold,style=MaterialTheme.typography.labelSmall,letterSpacing=2.sp)
-            Text(title,color=Ivory,style=MaterialTheme.typography.headlineLarge)
+        Column(Modifier.padding(24.dp).fillMaxWidth(.82f),verticalArrangement=Arrangement.spacedBy(9.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                emblem?.invoke()
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(eyebrow.uppercase(),color=Gold,style=MaterialTheme.typography.labelSmall,letterSpacing=2.sp)
+                    Text(title,color=Ivory,style=MaterialTheme.typography.headlineLarge)
+                }
+            }
             if(detail.isNotBlank()) Text(detail,color=Ivory.copy(alpha=.85f),style=MaterialTheme.typography.bodyMedium)
             action?.invoke()
         }

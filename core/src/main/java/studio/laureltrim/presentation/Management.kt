@@ -26,7 +26,12 @@ import studio.laureltrim.domain.SalonRules
 
 @Composable fun DeskHome(go:(String)->Unit) {
     val s=LocalScreen.current;val staff=s.identity.child("staff");val today=LocalDate.now(s.zone)
-    Hero(staff.str("employee_code"),"Welcome, "+staff.str("name").substringBefore(' '),s.identity.rows("roles").joinToString {it.str("title")})
+    Hero(
+        eyebrow = staff.str("employee_code"),
+        title = "Welcome, "+staff.str("name").substringBefore(' '),
+        detail = s.identity.rows("roles").joinToString {it.str("title")},
+        emblem = { BrandLogo(size = BrandLogoSize.MEDIUM, contentDescription = null) }
+    )
     Section("Today’s appointments")
     Remote("visits",obj("from" to today.toString(),"to" to today.toString())) {d->
         val visits=d.rows("visits")
