@@ -1,12 +1,18 @@
 package studio.laureltrim.presentation
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -320,16 +326,77 @@ private data class DeskTile(
         }
     }
 }
-@Composable fun Tools(go:(String)->Unit) {
-    val s=LocalScreen.current; Section("Salon operations")
-    val routes=listOf(Triple("staff.manage","Team directory","team"),Triple("catalog.manage","Services","services"),
-        Triple("plans.manage","Memberships, offers & rewards","plans"),Triple("stock.manage","Stockroom","stock"))
-    routes.filter{s.can(it.first)}.forEach{(_,label,target)->Action(label){go(target)}}
-    if(s.can("finance.read") || s.can("finance.write")) Action("Financial reports"){go("reports")}
-    if(s.can("crm.manage") || s.can("schedule.manage")) Action("Customer directory"){go("people")}
-    if(s.can("cash.collect") || s.can("finance.read")) Action("Payments & receipts"){go("wallet")}
+private data class ToolEntry(
+    val title: String,
+    val subtitle: String,
+    val glyph: SalonGlyphType,
+    val route: String,
+    val badge: String? = null
+)
+
+@Composable
+fun Tools(go: (String) -> Unit) {
+    val s = LocalScreen.current
+    val isDark = LocalSalonDarkTheme.current
     val inboxBadge = SalonRules.unreadBadgeText(s.unreadCount)
-    Action(if (inboxBadge != null) "Inbox & support ($inboxBadge)" else "Inbox & support"){go("inbox")};Action("My shift"){go("shift")}
+    val entries = buildList {
+        if (s.can("staff.manage")) add(ToolEntry("Team directory", "Staff, weekly shifts & roles", SalonGlyphType.STAFF, "team"))
+        if (s.can("catalog.manage")) add(ToolEntry("Services", "Pricing, durations & skills", SalonGlyphType.BOOKINGS, "services"))
+        if (s.can("plans.manage")) add(ToolEntry("Memberships, offers & rewards", "Tiers, promo codes & loyalty", SalonGlyphType.CALENDAR, "plans"))
+        if (s.can("stock.manage")) add(ToolEntry("Stockroom", "Products, suppliers & movements", SalonGlyphType.INVENTORY, "stock"))
+        if (s.can("finance.read") || s.can("finance.write")) add(ToolEntry("Financial reports", "Revenue, payroll & expenses", SalonGlyphType.REPORTS, "reports"))
+        if (s.can("crm.manage") || s.can("schedule.manage")) add(ToolEntry("Customer directory", "Client profiles & booking history", SalonGlyphType.CLIENT_PLUS, "people"))
+        if (s.can("cash.collect") || s.can("finance.read")) add(ToolEntry("Payments & receipts", "Invoices, cash & PDF receipts", SalonGlyphType.WALLET, "wallet"))
+        add(ToolEntry("Inbox & support", "Alerts & staff notifications", SalonGlyphType.BOOKINGS, "inbox", badge = inboxBadge))
+        add(ToolEntry("My shift", "Clock in, attendance & leave", SalonGlyphType.CLOCK, "shift"))
+    }
+    Section("Salon operations")
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        entries.forEach { entry ->
+            TactileCard(
+                onClick = { go(entry.route) },
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.16f else 0.12f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        SalonGlyph(entry.glyph, color = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(entry.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(entry.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (!entry.badge.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primary
+                        ) {
+                            Text(
+                                entry.badge,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        }
+                    }
+                    SalonGlyph(
+                        SalonGlyphType.CHEVRON,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+    }
 }
 @Composable fun Shift() {
     val s=LocalScreen.current;val model=LocalModel.current;var page by rememberSaveable{mutableIntStateOf(0)}
@@ -432,59 +499,326 @@ private data class DeskTile(
         Pager(page, customers.size){page=it}
     }
 }
-@Composable fun Team(){
-    val s=LocalScreen.current;Section("Team directory")
-    val dayChoices=(1..7).map{Choice(it.toString(),DayOfWeek.of(it).name.lowercase(Locale.ROOT).replaceFirstChar{c->c.titlecase(Locale.ROOT)})}
-    Remote("team"){d->
-        val roles=d.rows("roles").filter{it.str("code")!="owner" && (!it.optBoolean("privileged") || s.can("roles.manage"))}.map{Choice(it.str("code"),it.str("title"))}
-        EditAction("Add employee","staff_create",listOf(Field("name","Full name"),Field("email","Contact email",type="email",required=false),Field("phone","Phone",type="phone",required=false),
-            Field("designation","Designation"),Field("role","Role",type="choice",options=roles),Field("password","Initial password (10–128 characters)",type="password"),
-            Field("salary","Salary","0","number"),Field("commission_pct","Commission %","0","number")))
-        val team=d.rows("employees")
-        Remote("shift"){shiftData->
-            val schedulesByEmployee=shiftData.rows("schedules").groupBy{it.str("employee_id")}
-            team.forEach{e->key(e.str("id")){Panel {
-                val id=e.str("id");Photo(e.str("photo_path"),e.str("display_name"))
-                Detail(e.str("display_name"),e.str("employee_code")+" · "+e.str("designation")+" · "+if(e.optBoolean("active")) "Active" else "Inactive")
-                Text(listOf(e.str("phone"),e.str("email")).filter(String::isNotBlank).joinToString(" · "))
-                Text("Joined "+e.str("joined")+" · "+SalonRules.label(e.str("role")))
-                SalonRules.compensationSummary(e.str("salary"),e.str("commission_pct"),s.currency)?.let { Text(it) }
-                if(e.strings("skills").isNotEmpty()) Text(e.strings("skills").joinToString())
-                val empSchedules=schedulesByEmployee[id].orEmpty().sortedWith(compareBy<JSONObject>{it.optInt("weekday")}.thenBy{it.str("opens")})
-                Text("Weekly schedule",style=MaterialTheme.typography.labelLarge)
-                if(empSchedules.isEmpty()) {
-                    Text("No weekly shifts configured (unavailable for booking)",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                } else {
-                    empSchedules.forEach{w->
-                        val dayName=DayOfWeek.of(w.optInt("weekday")).name.lowercase(Locale.ROOT).replaceFirstChar{c->c.titlecase(Locale.ROOT)}
-                        Text(dayName+" · "+SalonRules.formatShiftTime(w.str("opens"))+" – "+SalonRules.formatShiftTime(w.str("closes")),style=MaterialTheme.typography.bodySmall)
-                    }
-                }
-                val canEdit=e.str("role") !in listOf("owner","manager") || s.can("roles.manage")
-                if(canEdit){
-                    EditAction("Edit employee","staff_edit",listOf(Field("name","Name",e.str("display_name")),Field("designation","Designation",e.str("designation")),
-                        Field("phone","Phone",e.str("phone"),type="phone",required=false),Field("salary","Salary",e.str("salary"),"number"),Field("commission_pct","Commission %",e.str("commission_pct"),"number"),
-                        Field("active","Active",e.optBoolean("active").toString(),"bool")),obj("id" to id))
-                    if(e.str("role")!="owner") EditAction("Assign role","role_assign",listOf(Field("role","Role",e.str("role"),"choice",roles)),obj("id" to id))
-                    EditAction("Reset credentials","staff_reset",listOf(Field("password","New password (10–128 characters)",type="password")),obj("id" to id))
-                    EditAction("Set weekly shift","schedule",listOf(Field("weekday","Day",type="choice",options=dayChoices),
-                        Field("opens","Opening time",type="time"),Field("closes","Closing time",type="time")),obj("employee_id" to id))
-                    if(empSchedules.isNotEmpty()) {
-                        val removableDays=empSchedules.map{it.optInt("weekday")}.distinct().sorted().map{day->
-                            Choice(day.toString(),DayOfWeek.of(day).name.lowercase(Locale.ROOT).replaceFirstChar{c->c.titlecase(Locale.ROOT)})
-                        }
-                        EditAction("Remove weekday shift","schedule_clear",listOf(Field("weekday","Day to remove",type="choice",options=removableDays)),obj("employee_id" to id),
-                            detail="Removes the configured shift for this weekday. Upcoming visits on that day must be moved first.")
-                    }
-                    EditAction("Assign skill","skill",listOf(Field("name","Skill name")),obj("employee_id" to id));PhotoButton("team","staff_edit",id)
-                }
-            }}}
+@Composable
+fun Team() {
+    val s = LocalScreen.current
+    val isDark = LocalSalonDarkTheme.current
+    var sectionTab by rememberSaveable { mutableIntStateOf(0) }
+    Section("Team directory")
+    Remote("team") { d ->
+        val roles = d.rows("roles")
+            .filter { it.str("code") != "owner" && (!it.optBoolean("privileged") || s.can("roles.manage")) }
+            .map { Choice(it.str("code"), it.str("title")) }
+
+        if (s.can("roles.manage")) {
+            SegmentedToggle(
+                options = listOf("Directory", "Permissions"),
+                selectedIndex = sectionTab,
+                onSelect = { sectionTab = it }
+            )
         }
-        if(s.can("roles.manage")){
+
+        if (!s.can("roles.manage") || sectionTab == 0) {
+            EditAction(
+                "Add employee",
+                "staff_create",
+                listOf(
+                    Field("name", "Full name"),
+                    Field("email", "Contact email", type = "email", required = false),
+                    Field("phone", "Phone", type = "phone", required = false),
+                    Field("designation", "Designation"),
+                    Field("role", "Role", type = "choice", options = roles),
+                    Field("password", "Initial password (10–128 characters)", type = "password"),
+                    Field("salary", "Salary", "0", "number"),
+                    Field("commission_pct", "Commission %", "0", "number")
+                )
+            )
+            val team = d.rows("employees")
+            Remote("shift") { shiftData ->
+                val schedulesByEmployee = shiftData.rows("schedules").groupBy { it.str("employee_id") }
+                team.forEach { e ->
+                    key(e.str("id")) {
+                        val id = e.str("id")
+                        val active = e.optBoolean("active")
+                        val empSkills = e.strings("skills")
+                        val roleTitle = SalonRules.label(e.str("role"))
+                        val empSchedules = schedulesByEmployee[id].orEmpty()
+                            .sortedWith(compareBy<JSONObject> { it.optInt("weekday") }.thenBy { it.str("opens") })
+                        val canEdit = e.str("role") !in listOf("owner", "manager") || s.can("roles.manage")
+                        var expanded by rememberSaveable(id) { mutableStateOf(false) }
+                        var detailTab by rememberSaveable(id) { mutableIntStateOf(0) }
+                        var expandedDay by rememberSaveable(id) { mutableIntStateOf(0) }
+                        val chevronRotation by animateFloatAsState(
+                            targetValue = if (expanded) 90f else 0f,
+                            animationSpec = SalonMotion.SnappySpring,
+                            label = "staff_chevron"
+                        )
+
+                        TactileCard(
+                            modifier = Modifier.animateContentSize(SalonMotion.IntSizeSpring),
+                            active = expanded,
+                            contentPadding = PaddingValues(14.dp)
+                        ) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { expanded = !expanded },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                PersonAvatar(e.str("display_name"), e.str("photo_path"), size = 44.dp, highlight = active)
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            e.str("display_name"),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (e.str("employee_code").isNotBlank()) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.18f else 0.12f)
+                                            ) {
+                                                Text(
+                                                    e.str("employee_code"),
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        }
+                                        if (!active) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
+                                            ) {
+                                                Text(
+                                                    "Inactive",
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.error
+                                                )
+                                            }
+                                        }
+                                    }
+                                    val skillSummary = if (empSkills.isEmpty()) "0 skills"
+                                    else "${empSkills.size} ${if (empSkills.size == 1) "skill" else "skills"}"
+                                    Text(
+                                        "$roleTitle · ${e.str("designation")} · $skillSummary",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                SalonGlyph(
+                                    SalonGlyphType.CHEVRON,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .graphicsLayer { rotationZ = chevronRotation }
+                                )
+                            }
+
+                            if (expanded) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(vertical = 4.dp),
+                                    color = MaterialTheme.colorScheme.outline.copy(alpha = if (isDark) 0.25f else 0.35f)
+                                )
+                                val contact = listOf(e.str("phone"), e.str("email")).filter(String::isNotBlank).joinToString(" · ")
+                                if (contact.isNotBlank()) {
+                                    Text(contact, style = MaterialTheme.typography.bodySmall)
+                                }
+                                Text(
+                                    "Joined ${e.str("joined")} · ${empSchedules.size} scheduled ${if (empSchedules.size == 1) "day" else "days"}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                SalonRules.compensationSummary(e.str("salary"), e.str("commission_pct"), s.currency)?.let {
+                                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                                }
+                                if (empSkills.isNotEmpty()) {
+                                    Text(
+                                        "Skills: " + empSkills.joinToString(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                SegmentedToggle(
+                                    options = listOf("Schedule", "Actions"),
+                                    selectedIndex = detailTab,
+                                    onSelect = { detailTab = it }
+                                )
+
+                                if (detailTab == 0) {
+                                    Text("Weekly shifts", style = MaterialTheme.typography.titleSmall)
+                                    if (empSchedules.isEmpty()) {
+                                        Text(
+                                            "No weekly shifts configured (unavailable for booking)",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    for (dayNum in 1..7) {
+                                        val dayName = DayOfWeek.of(dayNum).name.lowercase(Locale.ROOT)
+                                            .replaceFirstChar { c -> c.titlecase(Locale.ROOT) }
+                                        val dayShift = empSchedules.firstOrNull { it.optInt("weekday") == dayNum }
+                                        val dayOpen = expandedDay == dayNum
+                                        val dayAngle by animateFloatAsState(
+                                            targetValue = if (dayOpen) 90f else 0f,
+                                            animationSpec = SalonMotion.SnappySpring,
+                                            label = "day_chevron"
+                                        )
+                                        TactileCard(
+                                            modifier = Modifier.animateContentSize(SalonMotion.IntSizeSpring),
+                                            elevated = true,
+                                            active = dayOpen || dayShift != null,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                                        ) {
+                                            Row(
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable { expandedDay = if (dayOpen) 0 else dayNum },
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(dayName, style = MaterialTheme.typography.titleSmall)
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Text(
+                                                        text = if (dayShift != null) {
+                                                            SalonRules.formatShiftTime(dayShift.str("opens")) + " – " + SalonRules.formatShiftTime(dayShift.str("closes"))
+                                                        } else {
+                                                            "Off"
+                                                        },
+                                                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                                        color = if (dayShift != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    SalonGlyph(
+                                                        SalonGlyphType.CHEVRON,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier
+                                                            .size(14.dp)
+                                                            .graphicsLayer { rotationZ = dayAngle }
+                                                    )
+                                                }
+                                            }
+                                            if (dayOpen) {
+                                                if (dayShift != null) {
+                                                    Text(
+                                                        "Bookings are open during this window.",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                } else {
+                                                    Text(
+                                                        "No shift configured for $dayName.",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                                if (canEdit) {
+                                                    EditAction(
+                                                        label = if (dayShift == null) "Set $dayName shift" else "Edit $dayName shift",
+                                                        action = "schedule",
+                                                        fields = listOf(
+                                                            Field("opens", "Opening time", dayShift?.str("opens").orEmpty(), "time"),
+                                                            Field("closes", "Closing time", dayShift?.str("closes").orEmpty(), "time")
+                                                        ),
+                                                        extra = obj("employee_id" to id, "weekday" to dayNum.toString())
+                                                    )
+                                                    if (dayShift != null) {
+                                                        EditAction(
+                                                            label = "Remove $dayName shift",
+                                                            action = "schedule_clear",
+                                                            fields = emptyList(),
+                                                            extra = obj("employee_id" to id, "weekday" to dayNum.toString()),
+                                                            detail = "Removes the configured shift for $dayName. Upcoming visits on that day must be moved first.",
+                                                            trigger = { onClick ->
+                                                                DestructiveAction("Remove $dayName shift", modifier = Modifier.fillMaxWidth(), click = onClick)
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    if (canEdit) {
+                                        EditAction(
+                                            "Edit employee",
+                                            "staff_edit",
+                                            listOf(
+                                                Field("name", "Name", e.str("display_name")),
+                                                Field("designation", "Designation", e.str("designation")),
+                                                Field("phone", "Phone", e.str("phone"), type = "phone", required = false),
+                                                Field("salary", "Salary", e.str("salary"), "number"),
+                                                Field("commission_pct", "Commission %", e.str("commission_pct"), "number"),
+                                                Field("active", "Active", active.toString(), "bool")
+                                            ),
+                                            obj("id" to id)
+                                        )
+                                        if (e.str("role") != "owner") {
+                                            EditAction(
+                                                "Assign role",
+                                                "role_assign",
+                                                listOf(Field("role", "Role", e.str("role"), "choice", roles)),
+                                                obj("id" to id)
+                                            )
+                                        }
+                                        EditAction(
+                                            "Reset credentials",
+                                            "staff_reset",
+                                            listOf(Field("password", "New password (10–128 characters)", type = "password")),
+                                            obj("id" to id)
+                                        )
+                                        EditAction(
+                                            "Assign skill",
+                                            "skill",
+                                            listOf(Field("name", "Skill name")),
+                                            obj("employee_id" to id)
+                                        )
+                                        PhotoButton("team", "staff_edit", id)
+                                    } else {
+                                        Text(
+                                            "Owner permissions are required to edit this profile.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (s.can("roles.manage")) {
             Section("Role permissions")
-            d.rows("roles").forEach{r->Detail(r.str("title"),d.rows("permissions").filter{it.str("role_code")==r.str("code")}.joinToString{it.str("permission")})}
-            EditAction("Configure employee permission","permission",listOf(Field("role","Role",type="choice",options=roles.filter{it.value!="manager"}),
-                Field("permission","Permission",type="choice",options=options("schedule.manage","service.perform","cash.collect","stock.manage","salary.self")),Field("enabled","Grant permission","true","bool")))
+            d.rows("roles").forEach { r ->
+                TactileCard {
+                    Detail(
+                        r.str("title"),
+                        d.rows("permissions").filter { it.str("role_code") == r.str("code") }.joinToString { it.str("permission") }
+                    )
+                }
+            }
+            EditAction(
+                "Configure employee permission",
+                "permission",
+                listOf(
+                    Field("role", "Role", type = "choice", options = roles.filter { it.value != "manager" }),
+                    Field("permission", "Permission", type = "choice", options = options("schedule.manage", "service.perform", "cash.collect", "stock.manage", "salary.self")),
+                    Field("enabled", "Grant permission", "true", "bool")
+                )
+            )
         }
     }
 }

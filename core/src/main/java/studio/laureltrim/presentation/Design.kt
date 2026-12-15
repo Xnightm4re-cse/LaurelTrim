@@ -46,6 +46,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -85,6 +86,7 @@ object SalonMotion {
     val SnappySpring: SpringSpec<Float> = spring(dampingRatio = 0.78f, stiffness = ComposeSpring.StiffnessMedium)
     val DpSpring: SpringSpec<Dp> = spring(dampingRatio = 0.78f, stiffness = ComposeSpring.StiffnessMedium)
     val OffsetSpring: SpringSpec<IntOffset> = spring(dampingRatio = 0.78f, stiffness = ComposeSpring.StiffnessMediumLow)
+    val IntSizeSpring: SpringSpec<IntSize> = spring(dampingRatio = 0.78f, stiffness = ComposeSpring.StiffnessMediumLow)
     const val EnterDurationMs = 240
 }
 
@@ -746,13 +748,177 @@ fun Empty(text: String) {
 }
 
 @Composable
-fun Primary(label: String, enabled: Boolean = true, click: () -> Unit) {
-    Button(onClick = click, enabled = enabled && !LocalScreen.current.busy, shape = RoundedCornerShape(12.dp), modifier = Modifier.heightIn(min = 46.dp)) { Text(label) }
+fun PersonAvatar(
+    name: String,
+    photoPath: String = "",
+    size: Dp = 40.dp,
+    highlight: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val isDark = LocalSalonDarkTheme.current
+    val model = LocalModel.current
+    val initials = remember(name) {
+        val parts = name.trim().split(Regex("\\s+")).filter(String::isNotBlank)
+        when {
+            parts.isEmpty() -> "?"
+            parts.size == 1 -> parts.first().take(2).uppercase(Locale.ROOT)
+            else -> (parts.first().take(1) + parts.last().take(1)).uppercase(Locale.ROOT)
+        }
+    }
+    val url by produceState<String?>(null, photoPath) {
+        value = if (photoPath.isBlank()) null
+        else try { model.photo(photoPath) } catch (e: Exception) { if (e is CancellationException) throw e; null }
+    }
+    val borderColor = if (highlight) {
+        if (isDark) ChampagneGold.copy(alpha = 0.85f) else AntiqueBronze.copy(alpha = 0.85f)
+    } else {
+        MaterialTheme.colorScheme.outline.copy(alpha = if (isDark) 0.35f else 0.45f)
+    }
+    val bgColor = if (highlight) {
+        MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.20f else 0.14f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainer
+    }
+    Surface(
+        modifier = modifier.size(size),
+        shape = CircleShape,
+        color = bgColor,
+        border = BorderStroke(if (highlight) 1.5.dp else 1.dp, borderColor),
+        tonalElevation = 0.dp
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            if (!url.isNullOrBlank()) {
+                AsyncImage(
+                    model = url,
+                    contentDescription = name.ifBlank { null },
+                    modifier = Modifier.fillMaxSize().clip(CircleShape),
+                    contentScale = ContentScale.Crop
+                )
+            } else {
+                Text(
+                    text = initials,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = (size.value * 0.34f).sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = if (highlight) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+    }
 }
 
 @Composable
-fun Action(label: String, enabled: Boolean = true, click: () -> Unit) {
-    OutlinedButton(onClick = click, enabled = enabled && !LocalScreen.current.busy, shape = RoundedCornerShape(12.dp)) { Text(label) }
+fun GoldRadioIndicator(selected: Boolean, modifier: Modifier = Modifier) {
+    val isDark = LocalSalonDarkTheme.current
+    val active = if (isDark) ChampagneGold else AntiqueBronze
+    val ringColor by animateColorAsState(
+        targetValue = if (selected) active else MaterialTheme.colorScheme.outline.copy(alpha = if (isDark) 0.55f else 0.65f),
+        label = "gold_radio_ring"
+    )
+    Box(
+        modifier = modifier
+            .size(20.dp)
+            .clip(CircleShape)
+            .background(if (selected) active.copy(alpha = 0.16f) else Color.Transparent)
+            .border(1.5.dp, ringColor, CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        if (selected) {
+            Box(
+                Modifier
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(active)
+            )
+        }
+    }
+}
+
+@Composable
+fun CompactChipButton(
+    label: String,
+    accent: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val isDark = LocalSalonDarkTheme.current
+    val active = enabled && !LocalScreen.current.busy
+    val primaryColor = if (isDark) ChampagneGold else AntiqueBronze
+    Surface(
+        onClick = onClick,
+        enabled = active,
+        shape = RoundedCornerShape(10.dp),
+        color = if (accent) primaryColor.copy(alpha = if (isDark) 0.18f else 0.12f) else MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(
+            1.dp,
+            if (accent) primaryColor.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+        )
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            style = MaterialTheme.typography.labelLarge,
+            color = if (!active) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+            else if (accent) primaryColor else MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+fun Primary(label: String, enabled: Boolean = true, modifier: Modifier = Modifier, click: () -> Unit) {
+    Button(
+        onClick = click,
+        enabled = enabled && !LocalScreen.current.busy,
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier.heightIn(min = 46.dp)
+    ) { Text(label) }
+}
+
+@Composable
+fun Action(label: String, enabled: Boolean = true, modifier: Modifier = Modifier, click: () -> Unit) {
+    OutlinedButton(
+        onClick = click,
+        enabled = enabled && !LocalScreen.current.busy,
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+    ) { Text(label) }
+}
+
+@Composable
+fun DestructiveAction(label: String, enabled: Boolean = true, modifier: Modifier = Modifier, click: () -> Unit) {
+    val isDark = LocalSalonDarkTheme.current
+    val crimson = if (isDark) Color(0xFFE06C75) else Color(0xFFB3261E)
+    OutlinedButton(
+        onClick = click,
+        enabled = enabled && !LocalScreen.current.busy,
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier.heightIn(min = 46.dp),
+        border = BorderStroke(1.dp, crimson.copy(alpha = 0.65f)),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = crimson.copy(alpha = 0.08f),
+            contentColor = crimson
+        )
+    ) { Text(label) }
+}
+
+@Composable
+fun GoldOutlinedAction(label: String, enabled: Boolean = true, modifier: Modifier = Modifier, click: () -> Unit) {
+    val isDark = LocalSalonDarkTheme.current
+    val goldAccent = if (isDark) ChampagneGold else AntiqueBronze
+    OutlinedButton(
+        onClick = click,
+        enabled = enabled && !LocalScreen.current.busy,
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier.heightIn(min = 46.dp),
+        border = BorderStroke(1.dp, goldAccent.copy(alpha = 0.65f)),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = goldAccent.copy(alpha = if (isDark) 0.08f else 0.05f),
+            contentColor = goldAccent
+        )
+    ) { Text(label) }
 }
 
 @Composable
@@ -877,11 +1043,12 @@ fun EditAction(
     extra: JSONObject = obj(),
     detail: String = "",
     onSubmitted: (JSONObject, JSONObject) -> Unit = { _, _ -> },
-    complete: (JSONObject) -> Unit = {}
+    complete: (JSONObject) -> Unit = {},
+    trigger: (@Composable (onClick: () -> Unit) -> Unit)? = null
 ) {
     val model = LocalModel.current; val state = LocalScreen.current
     var open by remember { mutableStateOf(false) }
-    Action(label) { open = true }
+    if (trigger != null) trigger { open = true } else Action(label) { open = true }
     if (!open) return
     val values = remember { mutableStateMapOf<String, String>().apply { fields.forEach { put(it.key, it.initial) } } }
     ModalBottomSheet(
