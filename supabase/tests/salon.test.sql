@@ -352,5 +352,60 @@ select salon_command('visit_status',jsonb_build_object('id',pg_temp.v('visit_ci_
 select ok(pg_temp.rejected(format('select salon_command(''visit_status'',%L::jsonb,gen_random_uuid())',jsonb_build_object('id',pg_temp.v('visit_ci_rebook'),'status','cancelled')::text)),'in_progress visit cannot be cancelled even with schedule.manage');
 select salon_command('visit_status',jsonb_build_object('id',pg_temp.v('visit_ci_rebook'),'status','completed'),gen_random_uuid());
 select ok(pg_temp.rejected(format('select salon_command(''visit_status'',%L::jsonb,gen_random_uuid())',jsonb_build_object('id',pg_temp.v('visit_ci_rebook'),'status','cancelled')::text)),'completed visit cannot be cancelled');
+-- 7. CRM employee exclusion, flexible phone/email/wildcard search, and desk membership tier assignment
+reset role;
+-- Give ELITE a 20% discount in this fixture branch to verify REGULAR (0%) / PREMIUM (10%) / ELITE (20%) quotes
+update membership_benefits set discount_pct=20 where branch_id=pg_temp.v('branch')::uuid and tier='ELITE';
+-- Simulate a legacy/promoted employee who also happens to have a row in public.customers
+insert into fixture_keys values('staff_cust_leak',gen_random_uuid()::text);
+insert into customers(id,profile_id,branch_id,display_name,phone,email)
+ values(pg_temp.v('staff_cust_leak')::uuid,pg_temp.v('stylist')::uuid,pg_temp.v('branch')::uuid,'Stylist Leak Check','+8801788888888','leak-staff@fixture.invalid');
+set local role authenticated;
+select pg_temp.actor('owner');
+-- Record baseline revenue & CRM customer count before desk tier assignments
+insert into fixture_keys values('base_rev',(salon_view('report')->>'revenue'));
+insert into fixture_keys values('base_cust_count',(salon_view('report')->>'customers'));
+select ok(not exists(select 1 from jsonb_array_elements(salon_view('people')->'customers') row where row->>'id'=pg_temp.v('staff_cust_leak')),'Employee profile never appears in unfiltered CRM people view');
+select ok(not exists(select 1 from jsonb_array_elements(salon_view('people',jsonb_build_object('search','Stylist Leak'))->'customers') row where row->>'id'=pg_temp.v('staff_cust_leak')),'Employee profile never appears when searched by name');
+select ok(not exists(select 1 from jsonb_array_elements(salon_view('people',jsonb_build_object('search','01788888888'))->'customers') row where row->>'id'=pg_temp.v('staff_cust_leak')),'Employee profile never appears when searched by phone');
+select ok(not exists(select 1 from jsonb_array_elements(salon_view('people',jsonb_build_object('search','leak-staff'))->'customers') row where row->>'id'=pg_temp.v('staff_cust_leak')),'Employee profile never appears when searched by email');
+select ok(pg_temp.rejected(format('select booking_quote(%L::jsonb)',jsonb_build_object('service_id',pg_temp.v('service'),'customer_id',pg_temp.v('staff_cust_leak'))::text)),'booking_quote rejects employee-linked customer record');
+select ok(pg_temp.rejected(format('select salon_command(''customer_membership_set'',%L::jsonb,gen_random_uuid())',jsonb_build_object('id',pg_temp.v('staff_cust_leak'),'membership_tier','ELITE')::text)),'customer_membership_set rejects employee-linked customer record');
+-- Flexible CRM search: name, formatted phone, local BD 017... phone, partial digits, email, wildcard escape, and blank filters
+select is(jsonb_array_length(salon_view('people',jsonb_build_object('search','CRM Guest'))->'customers'),1,'CRM search matches customer by name');
+select is(jsonb_array_length(salon_view('people',jsonb_build_object('search','+880 1711-111111'))->'customers'),1,'CRM search matches formatted international phone');
+select is(jsonb_array_length(salon_view('people',jsonb_build_object('search','01711111111'))->'customers'),1,'CRM search matches local 017 phone against +880 stored number');
+select is(jsonb_array_length(salon_view('people',jsonb_build_object('search','1711111'))->'customers'),1,'CRM search matches partial phone digits');
+select is(jsonb_array_length(salon_view('people',jsonb_build_object('search','crm-sync@fixture.invalid'))->'customers'),1,'CRM search matches customer email');
+select is(jsonb_array_length(salon_view('people',jsonb_build_object('search','%'))->'customers'),0,'CRM search escapes LIKE wildcard characters');
+select ok(jsonb_array_length(salon_view('people',jsonb_build_object('search','','tier','','inactive_days',''))->'customers')>=1,'CRM search handles empty string tier and inactive_days filters safely');
+-- Authorized desk customer creation with PREMIUM/ELITE tiers + default REGULAR
+insert into fixture_keys values('tier_default_cust',salon_command('customer_create','{"name":"Default Tier Guest","phone":"+8801733333331"}',gen_random_uuid())->>'id');
+insert into fixture_keys values('tier_premium_cust',salon_command('customer_create','{"name":"Premium Desk Guest","phone":"+8801733333332","membership_tier":"PREMIUM"}',gen_random_uuid())->>'id');
+insert into fixture_keys values('tier_elite_walkin',salon_command('walk_in','{"name":"Elite Walkin Guest","phone":"+8801733333333","membership_tier":"ELITE"}',gen_random_uuid())->>'id');
+select is((booking_quote(jsonb_build_object('service_id',pg_temp.v('service'),'customer_id',pg_temp.v('tier_default_cust')))->>'total')::numeric,1000::numeric,'Default customer_create assigns REGULAR tier (0% discount)');
+select is((booking_quote(jsonb_build_object('service_id',pg_temp.v('service'),'customer_id',pg_temp.v('tier_premium_cust')))->>'total')::numeric,900::numeric,'customer_create with PREMIUM applies 10% booking quote discount');
+select is((booking_quote(jsonb_build_object('service_id',pg_temp.v('service'),'customer_id',pg_temp.v('tier_elite_walkin')))->>'total')::numeric,800::numeric,'walk_in with ELITE applies 20% booking quote discount');
+select ok(pg_temp.rejected(format('select salon_command(''customer_membership_set'',%L::jsonb,gen_random_uuid())',jsonb_build_object('id',pg_temp.v('tier_default_cust'),'membership_tier','VIP')::text)),'Invalid membership tier is rejected');
+-- Switch tiers as Owner and Receptionist (schedule.manage)
+select salon_command('customer_membership_set',jsonb_build_object('id',pg_temp.v('tier_elite_walkin'),'membership_tier','REGULAR'),gen_random_uuid());
+select is((booking_quote(jsonb_build_object('service_id',pg_temp.v('service'),'customer_id',pg_temp.v('tier_elite_walkin')))->>'total')::numeric,1000::numeric,'Downgrading walk-in to REGULAR removes discount immediately');
+select pg_temp.actor('receptionist');
+select salon_command('customer_membership_set',jsonb_build_object('id',pg_temp.v('tier_elite_walkin'),'membership_tier','ELITE'),gen_random_uuid());
+select is((booking_quote(jsonb_build_object('service_id',pg_temp.v('service'),'customer_id',pg_temp.v('tier_elite_walkin')))->>'total')::numeric,800::numeric,'Receptionist with schedule.manage can switch customer tier to ELITE');
+-- Unauthorized roles rejected
+select pg_temp.actor('alice');
+select ok(pg_temp.rejected(format('select salon_command(''customer_membership_set'',%L::jsonb,gen_random_uuid())',jsonb_build_object('id',pg_temp.v('tier_default_cust'),'membership_tier','ELITE')::text)),'Customer cannot escalate membership tier');
+select pg_temp.actor('stylist');
+select ok(pg_temp.rejected(format('select salon_command(''customer_membership_set'',%L::jsonb,gen_random_uuid())',jsonb_build_object('id',pg_temp.v('tier_default_cust'),'membership_tier','ELITE')::text)),'Stylist without crm.manage/schedule.manage cannot change membership tier');
+select pg_temp.actor('other_owner');
+select ok(pg_temp.rejected(format('select salon_command(''customer_membership_set'',%L::jsonb,gen_random_uuid())',jsonb_build_object('id',pg_temp.v('tier_default_cust'),'membership_tier','ELITE')::text)),'Other-branch owner cannot change customer membership tier across branches');
+-- Revenue and customer spending remain undistorted by desk tier assignments; audit log written
+select pg_temp.actor('owner');
+select is((salon_view('report')->>'revenue')::numeric,pg_temp.v('base_rev')::numeric,'Desk membership assignments do not create fake revenue');
+select is((salon_view('report')->>'customers')::int,pg_temp.v('base_cust_count')::int+3,'Report customer count excludes employee record and counts only the 3 new customers');
+select is((select (row->>'total_spending')::numeric from jsonb_array_elements(salon_view('people',jsonb_build_object('search','Elite Walkin Guest'))->'customers') row limit 1),0::numeric,'Desk ELITE assignment leaves customer total_spending at 0');
+reset role;
+select ok(exists(select 1 from audit_logs where operation='customers.update' and record_id=pg_temp.v('tier_elite_walkin')),'customer_membership_set writes an audit log entry');
 select * from finish();
 rollback;

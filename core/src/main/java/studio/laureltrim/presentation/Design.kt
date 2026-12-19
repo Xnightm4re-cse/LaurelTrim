@@ -931,9 +931,47 @@ fun Money(v: String) {
 }
 
 @Composable
-fun Remote(section: String, input: JSONObject = obj(), content: @Composable (JSONObject) -> Unit) {
+fun salonTextFieldColors(isDark: Boolean) = OutlinedTextFieldDefaults.colors(
+    focusedContainerColor = if (isDark) ElevatedSurface else Color.White,
+    unfocusedContainerColor = if (isDark) GraphiteSurface else Color(0xFFFAF7F2),
+    focusedBorderColor = if (isDark) ChampagneGold else AntiqueBronze,
+    unfocusedBorderColor = if (isDark) ChampagneGold.copy(alpha = 0.24f) else AntiqueBronze.copy(alpha = 0.34f),
+    focusedLabelColor = if (isDark) ChampagneGold else AntiqueBronze,
+    unfocusedLabelColor = if (isDark) MutedWarmGray else Color(0xFF5D564C),
+    cursorColor = if (isDark) ChampagneGold else AntiqueBronze,
+    focusedTextColor = if (isDark) WarmIvory else Color(0xFF111114),
+    unfocusedTextColor = if (isDark) WarmIvory else Color(0xFF111114)
+)
+
+@Composable
+fun MembershipTierSelector(
+    selectedTier: String,
+    onSelect: (String) -> Unit,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val tiers = remember { listOf("REGULAR", "PREMIUM", "ELITE") }
+    val labels = remember { listOf("Regular", "Premium", "Elite") }
+    val normalized = selectedTier.trim().uppercase(Locale.ROOT)
+    val selectedIndex = tiers.indexOf(normalized).coerceAtLeast(0)
+    SegmentedToggle(
+        options = labels,
+        selectedIndex = selectedIndex,
+        onSelect = { idx -> if (enabled) onSelect(tiers[idx]) },
+        modifier = modifier.graphicsLayer { alpha = if (enabled) 1f else 0.55f }
+    )
+}
+
+@Composable
+fun Remote(
+    section: String,
+    input: JSONObject = obj(),
+    keepPrevious: Boolean = false,
+    content: @Composable (JSONObject) -> Unit
+) {
     val model = LocalModel.current; val revision = LocalScreen.current.revision; var retry by remember { mutableIntStateOf(0) }
     val keyInput = input.toString()
+    var lastReady by remember(section) { mutableStateOf<JSONObject?>(null) }
     key(section, keyInput) {
         val initial = remember(section, keyInput) { model.peek(section, input) }
         val result by produceState<Load<JSONObject>>(
@@ -944,6 +982,7 @@ fun Remote(section: String, input: JSONObject = obj(), content: @Composable (JSO
             val silent = hasData && retry == 0
             try {
                 val fresh = model.read(section, input, silent = silent)
+                lastReady = fresh
                 value = Load.Ready(fresh)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -955,9 +994,20 @@ fun Remote(section: String, input: JSONObject = obj(), content: @Composable (JSO
             }
         }
         when (val r = result) {
-            Load.Loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+            Load.Loading -> {
+                val prev = lastReady
+                if (keepPrevious && prev != null) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    content(prev)
+                } else {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+            }
             is Load.Failed -> Panel { Text(r.message); Action("Retry") { retry++ } }
-            is Load.Ready -> content(r.value)
+            is Load.Ready -> {
+                LaunchedEffect(r.value) { lastReady = r.value }
+                content(r.value)
+            }
         }
     }
 }
@@ -984,6 +1034,7 @@ fun crmCustomerFields(c: JSONObject = obj()) = listOf(
     Field("name", "Full Name", c.str("display_name")),
     Field("phone", "Contact Phone", c.str("phone"), type = "phone"),
     Field("email", "Email Address", c.str("email"), type = "email", required = false),
+    Field("membership_tier", "Membership Tier", c.str("tier").ifBlank { "REGULAR" }, type = "tier"),
     Field("birthday", "Date of Birth", c.str("birthday"), type = "date", required = false),
     Field("billing_address", "Street Address", c.str("billing_address"), required = false),
     Field("billing_city", "City", c.str("billing_city"), required = false),
@@ -1050,7 +1101,11 @@ fun EditAction(
     var open by remember { mutableStateOf(false) }
     if (trigger != null) trigger { open = true } else Action(label) { open = true }
     if (!open) return
-    val values = remember { mutableStateMapOf<String, String>().apply { fields.forEach { put(it.key, it.initial) } } }
+    val values = remember {
+        mutableStateMapOf<String, String>().apply {
+            fields.forEach { put(it.key, if (it.type == "tier" && it.initial.isBlank()) "REGULAR" else it.initial) }
+        }
+    }
     ModalBottomSheet(
         onDismissRequest = { if (!state.busy) open = false },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -1065,6 +1120,10 @@ fun EditAction(
                 val value = values[f.key].orEmpty(); val set: (String) -> Unit = { values[f.key] = it }
                 val error = SalonRules.fieldError(f.type, value, f.required)
                 when (f.type) {
+                    "tier" -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(f.title, style = MaterialTheme.typography.labelLarge)
+                        MembershipTierSelector(value.ifBlank { "REGULAR" }, set)
+                    }
                     "choice" -> Select(f.title, f.options, value, set)
                     "bool" -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Text(f.title, Modifier.weight(1f)); Switch(value == "true", { set(it.toString()) }) }
                     "date", "instant" -> DateField(f.title, value, f.type == "instant", set)
@@ -1108,6 +1167,7 @@ fun EditAction(
                     val v = values[f.key].orEmpty()
                     if (f.type == "multi") data.put(f.key, JSONArray(v.split(',').filter(String::isNotBlank)))
                     else if (f.type == "bool") data.put(f.key, v == "true")
+                    else if (f.type == "tier") data.put(f.key, v.ifBlank { "REGULAR" }.uppercase(Locale.ROOT))
                     else if (v.isNotBlank()) data.put(f.key, if (f.type == "password") v else v.trim())
                     else if (f.type in listOf("date", "instant", "time", "choice", "number", "phone", "email")) data.put(f.key, JSONObject.NULL)
                     else data.put(f.key, "")

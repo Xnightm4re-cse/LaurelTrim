@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -24,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -32,6 +34,7 @@ import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 import studio.laureltrim.contract.*
 import studio.laureltrim.domain.SalonRules
@@ -755,25 +758,63 @@ fun Shift() {
         }
     }
 }
-@Composable fun People(go:(String)->Unit) {
-    val s=LocalScreen.current;var text by rememberSaveable{mutableStateOf("")};var search by rememberSaveable{mutableStateOf("")};var page by rememberSaveable(search){mutableIntStateOf(0)}
+@Composable
+fun People(go: (String) -> Unit) {
+    val s = LocalScreen.current
+    val isDark = LocalSalonDarkTheme.current
+    var text by rememberSaveable { mutableStateOf("") }
+    var search by rememberSaveable { mutableStateOf("") }
+    var page by rememberSaveable(search) { mutableIntStateOf(0) }
     var inactivity by rememberSaveable { mutableStateOf("") }
     var tierFilter by rememberSaveable { mutableStateOf("") }
+
+    LaunchedEffect(text) {
+        val trimmed = text.trim()
+        if (trimmed == search) return@LaunchedEffect
+        delay(280)
+        search = trimmed
+        page = 0
+    }
+
     Section("Customer CRM & Directory")
-    OutlinedTextField(text,{text=it},label={Text("Search name, phone, email or customer ID")},modifier=Modifier.fillMaxWidth(),singleLine=true)
-    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.weight(1f)) { Action("Search"){search=text.trim()} }
-        if(s.can("crm.manage")) {
-            Box(Modifier.weight(1f)) {
-                Select("Tier", listOf(Choice("","All Tiers"),Choice("REGULAR","Regular"),Choice("PREMIUM","Premium"),Choice("ELITE","Elite")), tierFilter) {
-                    tierFilter=it; page=0
+    OutlinedTextField(
+        value = text,
+        onValueChange = { text = it },
+        label = { Text("Search name, phone, email or customer ID") },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        shape = RoundedCornerShape(12.dp),
+        colors = salonTextFieldColors(isDark),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = {
+            search = text.trim()
+            page = 0
+        }),
+        trailingIcon = {
+            if (text.isNotEmpty()) {
+                TextButton(onClick = {
+                    text = ""
+                    search = ""
+                    page = 0
+                }) {
+                    Text("✕", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
-    }
-    if(s.can("crm.manage")) {
-        Select("Activity Filter",listOf(Choice("","All Customers"))+listOf(30,60,90,180).map{Choice(it.toString(),"Inactive for "+it+" days")},inactivity){inactivity=it;page=0}
-        
+    )
+    if (s.can("crm.manage")) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.weight(1f)) {
+                Select("Tier", listOf(Choice("", "All Tiers"), Choice("REGULAR", "Regular"), Choice("PREMIUM", "Premium"), Choice("ELITE", "Elite")), tierFilter) {
+                    tierFilter = it; page = 0
+                }
+            }
+            Box(Modifier.weight(1f)) {
+                Select("Activity", listOf(Choice("", "All Customers")) + listOf(30, 60, 90, 180).map { Choice(it.toString(), "Inactive $it d") }, inactivity) {
+                    inactivity = it; page = 0
+                }
+            }
+        }
         EditAction("Add New Customer", "customer_create", crmCustomerFields()) {
             text = ""
             search = ""
@@ -781,44 +822,103 @@ fun Shift() {
             inactivity = ""
             page = 0
         }
-    } else if(s.can("schedule.manage")) {
-        EditAction("Add Walk-in Customer", "walk_in", listOf(Field("name", "Customer Name"), Field("phone", "Phone number", type="phone", required = false))) {
+    } else if (s.can("schedule.manage")) {
+        EditAction(
+            "Add Walk-in Customer",
+            "walk_in",
+            listOf(
+                Field("name", "Customer Name"),
+                Field("phone", "Phone number", type = "phone", required = false),
+                Field("membership_tier", "Membership Tier", "REGULAR", type = "tier")
+            )
+        ) {
             text = ""
             search = ""
             page = 0
         }
     }
-    
-    Remote("people", obj("search" to search, "page" to page, "tier" to tierFilter.ifBlank{null}, "inactive_days" to inactivity.ifBlank{null})){d->
-        val customers=d.rows("customers"); if(customers.isEmpty()) Empty("No matching customer profiles found.")
-        customers.forEach{c->key(c.str("id")){Panel{
-            val id=c.str("id")
-            Photo(c.str("photo_path"), c.str("display_name"))
-            Detail(c.str("display_name"), c.str("tier") + " Membership")
-            
-            val last=c.str("last_visit")
-            Text(if(last.isBlank()) "No completed visits yet" else "Last visit · " + SalonRules.time(last, s.zone, "d MMM yyyy"))
-            
-            if(s.can("crm.manage")) {
-                val contactInfo = listOf(c.str("phone"), c.str("email")).filter(String::isNotBlank).joinToString(" · ")
-                if(contactInfo.isNotBlank()) Text(contactInfo)
-                val location = listOf(c.str("billing_address"), c.str("billing_city")).filter(String::isNotBlank).joinToString(", ")
-                if(location.isNotBlank()) Text("Address · " + location, style=MaterialTheme.typography.bodySmall)
-                if(c.str("birthday").isNotBlank()) Text("Birthday · " + c.str("birthday"), style=MaterialTheme.typography.bodySmall)
-                
-                Text("Visits: " + c.str("total_visits", "0") + " · Spent: " + SalonRules.money(c.str("total_spending"), s.currency) + " · Points: " + c.str("points", "0"))
-                
-                if(c.str("preferences").isNotBlank()) {
-                    Text("Notes: " + c.str("preferences"), style=MaterialTheme.typography.bodyMedium, color=MaterialTheme.colorScheme.onSurfaceVariant)
+
+    Remote(
+        "people",
+        obj(
+            "search" to search,
+            "page" to page,
+            "tier" to tierFilter.ifBlank { null },
+            "inactive_days" to inactivity.ifBlank { null }
+        ),
+        keepPrevious = true
+    ) { d ->
+        val customers = d.rows("customers")
+        if (customers.isEmpty()) Empty("No matching customer profiles found.")
+        customers.forEach { c ->
+            key(c.str("id")) {
+                TactileCard {
+                    val id = c.str("id")
+                    val tier = c.str("tier").ifBlank { "REGULAR" }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        PersonAvatar(c.str("display_name"), c.str("photo_path"), size = 44.dp, highlight = tier != "REGULAR")
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    c.str("display_name"),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.18f else 0.12f)
+                                ) {
+                                    Text(
+                                        tier,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                            val last = c.str("last_visit")
+                            Text(
+                                if (last.isBlank()) "No completed visits yet" else "Last visit · " + SalonRules.time(last, s.zone, "d MMM yyyy"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (s.can("crm.manage")) {
+                        val contactInfo = listOf(c.str("phone"), c.str("email")).filter(String::isNotBlank).joinToString(" · ")
+                        if (contactInfo.isNotBlank()) Text(contactInfo, style = MaterialTheme.typography.bodyMedium)
+                        val location = listOf(c.str("billing_address"), c.str("billing_city")).filter(String::isNotBlank).joinToString(", ")
+                        if (location.isNotBlank()) Text("Address · " + location, style = MaterialTheme.typography.bodySmall)
+                        if (c.str("birthday").isNotBlank()) Text("Birthday · " + c.str("birthday"), style = MaterialTheme.typography.bodySmall)
+
+                        Text(
+                            "Visits: " + c.str("total_visits", "0") + " · Spent: " + SalonRules.money(c.str("total_spending"), s.currency) + " · Points: " + c.str("points", "0"),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+
+                        if (c.str("preferences").isNotBlank()) {
+                            Text("Notes: " + c.str("preferences"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+
+                        EditAction("Edit Customer Profile", "customer_edit", crmCustomerFields(c), extra = obj("id" to id))
+                        PhotoButton("customer", "customer_edit", id)
+                        Action("Booking History") { go("history/" + id) }
+                    }
+                    if (s.can("schedule.manage")) Action("Book Appointment") { go("book/any/" + id + "/new") }
                 }
-                
-                EditAction("Edit Customer Profile", "customer_edit", crmCustomerFields(c), extra=obj("id" to id))
-                PhotoButton("customer", "customer_edit", id)
-                Action("Booking History"){go("history/"+id)}
             }
-            if(s.can("schedule.manage")) Action("Book Appointment"){go("book/any/"+id+"/new")}
-        }}}
-        Pager(page, customers.size){page=it}
+        }
+        Pager(page, customers.size) { page = it }
     }
 }
 @Composable

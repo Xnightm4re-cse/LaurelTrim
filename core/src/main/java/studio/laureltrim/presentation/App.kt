@@ -44,19 +44,6 @@ import java.time.LocalDate
 import studio.laureltrim.contract.*
 import studio.laureltrim.domain.SalonRules
 
-@Composable
-private fun salonTextFieldColors(isDark: Boolean) = OutlinedTextFieldDefaults.colors(
-    focusedContainerColor = if (isDark) ElevatedSurface else Color.White,
-    unfocusedContainerColor = if (isDark) GraphiteSurface else Color(0xFFFAF7F2),
-    focusedBorderColor = if (isDark) ChampagneGold else AntiqueBronze,
-    unfocusedBorderColor = if (isDark) ChampagneGold.copy(alpha = 0.24f) else AntiqueBronze.copy(alpha = 0.34f),
-    focusedLabelColor = if (isDark) ChampagneGold else AntiqueBronze,
-    unfocusedLabelColor = if (isDark) MutedWarmGray else Color(0xFF5D564C),
-    cursorColor = if (isDark) ChampagneGold else AntiqueBronze,
-    focusedTextColor = if (isDark) WarmIvory else Color(0xFF111114),
-    unfocusedTextColor = if (isDark) WarmIvory else Color(0xFF111114)
-)
-
 @Composable fun SalonApp(model:SalonViewModel, management:Boolean) {
     val state by model.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) {model.start(management)}

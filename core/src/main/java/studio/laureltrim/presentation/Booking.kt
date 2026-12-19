@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -19,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -119,26 +122,38 @@ private fun CustomerBookingPicker(
     selectedPhone: String,
     selectedTier: String,
     selectedPhotoPath: String,
-    onSelect: (id: String, name: String, phone: String, tier: String, photoPath: String) -> Unit
+    onSelect: (id: String, name: String, phone: String, tier: String, photoPath: String) -> Unit,
+    onTierChanged: (String) -> Unit
 ) {
     val state = LocalScreen.current
+    val model = LocalModel.current
     val isDark = LocalSalonDarkTheme.current
     var queryText by rememberSaveable { mutableStateOf("") }
     var search by rememberSaveable { mutableStateOf("") }
     var page by rememberSaveable(search) { mutableIntStateOf(0) }
     var expanded by rememberSaveable { mutableStateOf(selectedId.isBlank()) }
 
+    LaunchedEffect(queryText) {
+        val trimmed = queryText.trim()
+        if (trimmed == search) return@LaunchedEffect
+        delay(280)
+        search = trimmed
+        page = 0
+    }
+
+    val normalizedTier = selectedTier.trim().uppercase(Locale.ROOT).takeIf { it in setOf("REGULAR", "PREMIUM", "ELITE") } ?: "REGULAR"
+    val canSetTier = state.can("crm.manage") || state.can("schedule.manage")
+
     Column(
         modifier = Modifier.fillMaxWidth().animateContentSize(SalonMotion.IntSizeSpring),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         TactileCard(
-            onClick = { expanded = !expanded },
             active = selectedId.isNotBlank(),
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
         ) {
             Row(
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth().clickable { expanded = !expanded },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -161,18 +176,16 @@ private fun CustomerBookingPicker(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
-                            if (selectedTier.isNotBlank()) {
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.18f else 0.12f)
-                                ) {
-                                    Text(
-                                        selectedTier,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.18f else 0.12f)
+                            ) {
+                                Text(
+                                    normalizedTier,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
                             }
                         }
                         Text(
@@ -199,6 +212,32 @@ private fun CustomerBookingPicker(
                     modifier = Modifier.size(16.dp)
                 )
             }
+
+            if (selectedId.isNotBlank() && canSetTier) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 4.dp),
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = if (isDark) 0.24f else 0.32f)
+                )
+                Text(
+                    "Membership tier",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                MembershipTierSelector(
+                    selectedTier = normalizedTier,
+                    enabled = !state.busy,
+                    onSelect = { newTier ->
+                        if (newTier != normalizedTier) {
+                            model.command(
+                                "customer_membership_set",
+                                obj("id" to selectedId, "membership_tier" to newTier)
+                            ) { res ->
+                                onTierChanged(res.str("tier").ifBlank { newTier })
+                            }
+                        }
+                    }
+                )
+            }
         }
 
         Row(
@@ -213,11 +252,14 @@ private fun CustomerBookingPicker(
                     onSubmitted = { submitted, created ->
                         val createdId = created.str("id")
                         if (createdId.isNotBlank()) {
+                            val assignedTier = created.str("tier")
+                                .ifBlank { submitted.str("membership_tier").ifBlank { "REGULAR" } }
+                                .uppercase(Locale.ROOT)
                             onSelect(
                                 createdId,
                                 submitted.str("name").ifBlank { "New customer" },
                                 submitted.str("phone"),
-                                "REGULAR",
+                                assignedTier,
                                 ""
                             )
                             search = ""
@@ -237,16 +279,20 @@ private fun CustomerBookingPicker(
                 action = "walk_in",
                 fields = listOf(
                     Field("name", "Customer Name"),
-                    Field("phone", "Phone number", type = "phone", required = false)
+                    Field("phone", "Phone number", type = "phone", required = false),
+                    Field("membership_tier", "Membership Tier", "REGULAR", type = "tier")
                 ),
                 onSubmitted = { submitted, created ->
                     val createdId = created.str("id")
                     if (createdId.isNotBlank()) {
+                        val assignedTier = created.str("tier")
+                            .ifBlank { submitted.str("membership_tier").ifBlank { "REGULAR" } }
+                            .uppercase(Locale.ROOT)
                         onSelect(
                             createdId,
                             submitted.str("name").ifBlank { "Walk-in customer" },
                             submitted.str("phone"),
-                            "WALK-IN",
+                            assignedTier,
                             ""
                         )
                         search = ""
@@ -273,24 +319,29 @@ private fun CustomerBookingPicker(
                 OutlinedTextField(
                     value = queryText,
                     onValueChange = { queryText = it },
-                    label = { Text("Search customer by name, phone, email or ID") },
+                    label = { Text("Search name, phone, email or ID") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Action("Search") {
+                    shape = RoundedCornerShape(12.dp),
+                    colors = salonTextFieldColors(isDark),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = {
                         search = queryText.trim()
                         page = 0
-                    }
-                    if (search.isNotBlank() || queryText.isNotBlank()) {
-                        Action("Reset") {
-                            queryText = ""
-                            search = ""
-                            page = 0
+                    }),
+                    trailingIcon = {
+                        if (queryText.isNotEmpty()) {
+                            TextButton(onClick = {
+                                queryText = ""
+                                search = ""
+                                page = 0
+                            }) {
+                                Text("✕", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
-                    }
-                }
-                Remote("people", obj("search" to search, "page" to page)) { peopleData ->
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Remote("people", obj("search" to search, "page" to page), keepPrevious = true) { peopleData ->
                     val customers = peopleData.rows("customers")
                     if (customers.isEmpty()) {
                         Empty("No matching customers found.")
@@ -344,6 +395,7 @@ fun Booking(initial: String, customer: String, visit: String, done: () -> Unit) 
     var selectedCustomerPhone by rememberSaveable { mutableStateOf("") }
     var selectedCustomerTier by rememberSaveable { mutableStateOf("") }
     var selectedCustomerPhoto by rememberSaveable { mutableStateOf("") }
+    var quoteVersion by remember { mutableIntStateOf(0) }
 
     Section(if (moving) "Move appointment" else "Book an appointment")
     Remote("catalog") { catalog ->
@@ -368,6 +420,11 @@ fun Booking(initial: String, customer: String, visit: String, done: () -> Unit) 
                     selectedCustomerPhone = phone
                     selectedCustomerTier = tier
                     selectedCustomerPhoto = photo
+                    quoteVersion += 1
+                },
+                onTierChanged = { updatedTier ->
+                    selectedCustomerTier = updatedTier
+                    quoteVersion += 1
                 }
             )
         }
@@ -548,7 +605,7 @@ fun Booking(initial: String, customer: String, visit: String, done: () -> Unit) 
                             } else {
                                 OutlinedTextField(promoText, { promoText = it }, label = { Text("Promotional code (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                                 Action("Apply code", promoText.trim() != applied) { applied = promoText.trim() }
-                                key(effectiveCustomer, applied, start) {
+                                key(effectiveCustomer, applied, start, selectedCustomerTier, quoteVersion) {
                                     val quote by produceState<Load<AppointmentQuote>>(Load.Loading) {
                                         value = try { Load.Ready(model.quote(query)) } catch (e: Exception) { if (e is CancellationException) throw e; Load.Failed(model.readable(e)) }
                                     }
