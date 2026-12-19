@@ -405,6 +405,58 @@ select pg_temp.actor('owner');
 select is((salon_view('report')->>'revenue')::numeric,pg_temp.v('base_rev')::numeric,'Desk membership assignments do not create fake revenue');
 select is((salon_view('report')->>'customers')::int,pg_temp.v('base_cust_count')::int+3,'Report customer count excludes employee record and counts only the 3 new customers');
 select is((select (row->>'total_spending')::numeric from jsonb_array_elements(salon_view('people',jsonb_build_object('search','Elite Walkin Guest'))->'customers') row limit 1),0::numeric,'Desk ELITE assignment leaves customer total_spending at 0');
+-- CRM Tier & Activity filter assertions (effective tier includes active paid subscription + desk membership_tier)
+insert into fixture_keys values('tier_sub_cust',salon_command('customer_create','{"name":"Paid Sub Regular Base","phone":"+8801733333334","membership_tier":"REGULAR"}',gen_random_uuid())->>'id');
+reset role;
+insert into subscriptions(customer_id,plan_id,status,starts_at,expires_at,terms)
+ values(pg_temp.v('tier_sub_cust')::uuid,pg_temp.v('plan')::uuid,'active',now()-interval '1 day',now()+interval '29 days',jsonb_build_object('tier','premium','discount_pct',10,'points_per_unit',0.1));
+update customers set created_at=now()-interval '45 days' where id=pg_temp.v('tier_sub_cust')::uuid;
+select pg_temp.actor('owner');
+select ok(
+ exists(select 1 from jsonb_array_elements(salon_view('people','{"tier":"REGULAR"}')->'customers') r where r->>'id'=pg_temp.v('tier_default_cust'))
+ and not exists(select 1 from jsonb_array_elements(salon_view('people','{"tier":"REGULAR"}')->'customers') r where r->>'id' in (pg_temp.v('tier_premium_cust'),pg_temp.v('tier_elite_walkin'),pg_temp.v('tier_sub_cust'),pg_temp.v('staff_cust_leak')))
+ and not exists(select 1 from jsonb_array_elements(salon_view('people','{"tier":"REGULAR"}')->'customers') r where r->>'tier'<>'REGULAR'),
+ 'CRM tier=REGULAR returns only effective REGULAR customers and excludes employees');
+select ok(
+ exists(select 1 from jsonb_array_elements(salon_view('people','{"tier":"PREMIUM"}')->'customers') r where r->>'id'=pg_temp.v('tier_premium_cust'))
+ and exists(select 1 from jsonb_array_elements(salon_view('people','{"tier":"PREMIUM"}')->'customers') r where r->>'id'=pg_temp.v('tier_sub_cust'))
+ and not exists(select 1 from jsonb_array_elements(salon_view('people','{"tier":"PREMIUM"}')->'customers') r where r->>'id' in (pg_temp.v('tier_default_cust'),pg_temp.v('tier_elite_walkin')))
+ and not exists(select 1 from jsonb_array_elements(salon_view('people','{"tier":"PREMIUM"}')->'customers') r where r->>'tier'<>'PREMIUM'),
+ 'CRM tier=PREMIUM matches both desk-assigned PREMIUM and active paid subscription overriding REGULAR');
+select ok(
+ exists(select 1 from jsonb_array_elements(salon_view('people','{"tier":"ELITE"}')->'customers') r where r->>'id'=pg_temp.v('tier_elite_walkin'))
+ and not exists(select 1 from jsonb_array_elements(salon_view('people','{"tier":"ELITE"}')->'customers') r where r->>'id' in (pg_temp.v('tier_default_cust'),pg_temp.v('tier_premium_cust'),pg_temp.v('tier_sub_cust')))
+ and not exists(select 1 from jsonb_array_elements(salon_view('people','{"tier":"ELITE"}')->'customers') r where r->>'tier'<>'ELITE'),
+ 'CRM tier=ELITE returns only effective ELITE customers');
+select is(
+ jsonb_array_length(salon_view('people','{"tier":"premium"}')->'customers'),
+ jsonb_array_length(salon_view('people','{"tier":"PREMIUM"}')->'customers'),
+ 'CRM tier filter is case-insensitive');
+select is(
+ jsonb_array_length(salon_view('people','{"tier":"ALL"}')->'customers'),
+ jsonb_array_length(salon_view('people')->'customers'),
+ 'CRM tier=ALL matches unfiltered people view');
+select is(
+ jsonb_array_length(salon_view('people','{"tier":"All Tiers"}')->'customers'),
+ jsonb_array_length(salon_view('people')->'customers'),
+ 'CRM tier=All Tiers matches unfiltered people view');
+select ok(
+ exists(select 1 from jsonb_array_elements(salon_view('people','{"inactive_days":"30"}')->'customers') r where r->>'id'=pg_temp.v('tier_sub_cust'))
+ and not exists(select 1 from jsonb_array_elements(salon_view('people','{"inactive_days":"30"}')->'customers') r where r->>'id'=pg_temp.v('tier_default_cust'))
+ and not exists(select 1 from jsonb_array_elements(salon_view('people','{"inactive_days":"30"}')->'customers') r where r->>'display_name'='alice'),
+ 'CRM inactive_days=30 includes aged inactive customers and excludes new and recently visited customers');
+select is(
+ jsonb_array_length(salon_view('people','{"tier":"PREMIUM","inactive_days":"30"}')->'customers'),
+ 1,
+ 'CRM combines tier=PREMIUM and inactive_days=30 accurately');
+select is(
+ jsonb_array_length(salon_view('people','{"inactive_days":"0"}')->'customers'),
+ jsonb_array_length(salon_view('people')->'customers'),
+ 'CRM inactive_days=0 is safely treated as unfiltered');
+select is(
+ jsonb_array_length(salon_view('people','{"inactive_days":"invalid"}')->'customers'),
+ jsonb_array_length(salon_view('people')->'customers'),
+ 'CRM non-numeric inactive_days does not throw 22P02 and is treated as unfiltered');
 reset role;
 select ok(exists(select 1 from audit_logs where operation='customers.update' and record_id=pg_temp.v('tier_elite_walkin')),'customer_membership_set writes an audit log entry');
 select * from finish();

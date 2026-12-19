@@ -15,8 +15,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -25,7 +26,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -35,6 +35,8 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import org.json.JSONObject
 import studio.laureltrim.contract.*
 import studio.laureltrim.domain.SalonRules
@@ -762,44 +764,43 @@ fun Shift() {
 fun People(go: (String) -> Unit) {
     val s = LocalScreen.current
     val isDark = LocalSalonDarkTheme.current
-    var text by rememberSaveable { mutableStateOf("") }
+    val queryState = rememberTextFieldState()
     var search by rememberSaveable { mutableStateOf("") }
-    var page by rememberSaveable(search) { mutableIntStateOf(0) }
     var inactivity by rememberSaveable { mutableStateOf("") }
     var tierFilter by rememberSaveable { mutableStateOf("") }
+    var page by rememberSaveable(search, tierFilter, inactivity) { mutableIntStateOf(0) }
 
-    LaunchedEffect(text) {
-        val trimmed = text.trim()
-        if (trimmed == search) return@LaunchedEffect
-        delay(280)
-        search = trimmed
-        page = 0
+    LaunchedEffect(queryState) {
+        snapshotFlow { queryState.text.toString().trim() }
+            .distinctUntilChanged()
+            .collectLatest { trimmed ->
+                if (trimmed == search) return@collectLatest
+                delay(280)
+                search = trimmed
+                page = 0
+            }
     }
 
+    val peopleFilter = SalonRules.peopleFilter(
+        search = search,
+        page = page,
+        tier = tierFilter,
+        inactiveDays = inactivity
+    )
+    val peopleInput = peopleQueryJson(peopleFilter)
+
     Section("Customer CRM & Directory")
-    OutlinedTextField(
-        value = text,
-        onValueChange = { text = it },
-        label = { Text("Search name, phone, email or customer ID") },
-        modifier = Modifier.fillMaxWidth(),
-        singleLine = true,
-        shape = RoundedCornerShape(12.dp),
-        colors = salonTextFieldColors(isDark),
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = {
-            search = text.trim()
+    SalonSearchField(
+        state = queryState,
+        label = "Search customers",
+        placeholder = "Name, phone, email or ID",
+        onSearch = {
+            search = queryState.text.toString().trim()
             page = 0
-        }),
-        trailingIcon = {
-            if (text.isNotEmpty()) {
-                TextButton(onClick = {
-                    text = ""
-                    search = ""
-                    page = 0
-                }) {
-                    Text("✕", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
+        },
+        onClear = {
+            search = ""
+            page = 0
         }
     )
     if (s.can("crm.manage")) {
@@ -815,8 +816,35 @@ fun People(go: (String) -> Unit) {
                 }
             }
         }
+        if (tierFilter.isNotBlank() || inactivity.isNotBlank()) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                val activeSummary = buildList {
+                    peopleFilter.tier?.let { add(SalonRules.label(it)) }
+                    peopleFilter.inactiveDays?.let { add("Inactive $it d") }
+                }.joinToString(" · ")
+                Text(
+                    "Filtering: $activeSummary",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = {
+                    tierFilter = ""
+                    inactivity = ""
+                    page = 0
+                }) {
+                    Text("Reset filters", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
         EditAction("Add New Customer", "customer_create", crmCustomerFields()) {
-            text = ""
+            queryState.clearText()
             search = ""
             tierFilter = ""
             inactivity = ""
@@ -832,7 +860,7 @@ fun People(go: (String) -> Unit) {
                 Field("membership_tier", "Membership Tier", "REGULAR", type = "tier")
             )
         ) {
-            text = ""
+            queryState.clearText()
             search = ""
             page = 0
         }
@@ -840,16 +868,19 @@ fun People(go: (String) -> Unit) {
 
     Remote(
         "people",
-        obj(
-            "search" to search,
-            "page" to page,
-            "tier" to tierFilter.ifBlank { null },
-            "inactive_days" to inactivity.ifBlank { null }
-        ),
-        keepPrevious = true
+        peopleInput,
+        keepPrevious = true,
+        previousKey = peopleFilter.tier to peopleFilter.inactiveDays
     ) { d ->
         val customers = d.rows("customers")
-        if (customers.isEmpty()) Empty("No matching customer profiles found.")
+        if (customers.isEmpty()) {
+            val emptyMessage = if (peopleFilter.tier != null) {
+                "No ${SalonRules.label(peopleFilter.tier)} customer profiles match the current filters."
+            } else {
+                "No matching customer profiles found."
+            }
+            Empty(emptyMessage)
+        }
         customers.forEach { c ->
             key(c.str("id")) {
                 TactileCard {
@@ -1263,8 +1294,9 @@ fun Team() {
         nextQty!=null && nextQty.signum()<0 -> "Stock cannot drop below zero (available: "+currentQty.stripTrailingZeros().toPlainString()+")."
         else -> null
     }
+    val isDark = LocalSalonDarkTheme.current
     ModalBottomSheet(onDismissRequest={ if(!state.busy) open=false },sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),containerColor=MaterialTheme.colorScheme.surfaceContainer) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(horizontal=22.dp,vertical=12.dp),
+        Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal=22.dp,vertical=12.dp),
             verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Section("Record movement")
             Text(product.str("name")+" · Current stock: "+currentQty.stripTrailingZeros().toPlainString(),style=MaterialTheme.typography.bodySmall)
@@ -1282,6 +1314,9 @@ fun Team() {
                 onValueChange={quantityText=it},
                 label={Text(when(kind) { "usage"->"Quantity used (deducted automatically)"; "purchase"->"Quantity purchased"; else->"Adjustment quantity" })},
                 singleLine=true,
+                textStyle=salonTextFieldTextStyle(isDark),
+                shape=RoundedCornerShape(12.dp),
+                colors=salonTextFieldColors(isDark),
                 isError=qtyError!=null,
                 supportingText=qtyError?.let { msg -> { Text(msg) } },
                 modifier=Modifier.fillMaxWidth(),
@@ -1292,7 +1327,16 @@ fun Team() {
                 Text("Stock change: "+sign+computedDelta.stripTrailingZeros().toPlainString()+" · New balance: "+nextQty.stripTrailingZeros().toPlainString(),
                     style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.primary)
             }
-            OutlinedTextField(value=note,onValueChange={note=it},label={Text("Reason")},singleLine=true,modifier=Modifier.fillMaxWidth())
+            OutlinedTextField(
+                value=note,
+                onValueChange={note=it},
+                label={Text("Reason")},
+                singleLine=true,
+                textStyle=salonTextFieldTextStyle(isDark),
+                shape=RoundedCornerShape(12.dp),
+                colors=salonTextFieldColors(isDark),
+                modifier=Modifier.fillMaxWidth()
+            )
             if(state.message.isNotBlank() && state.message!="Saved") Text(state.message,style=MaterialTheme.typography.bodySmall)
             val valid=computedDelta!=null && qtyError==null && note.isNotBlank()
             Primary("Confirm",valid) {

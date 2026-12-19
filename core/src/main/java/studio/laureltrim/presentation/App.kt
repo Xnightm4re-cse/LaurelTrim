@@ -89,8 +89,8 @@ private fun AuthScreen(management: Boolean) {
             Modifier
                 .widthIn(max = 520.dp)
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
                 .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -150,6 +150,7 @@ private fun AuthScreen(management: Boolean) {
                             label = { Text("Full name") },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
+                            textStyle = salonTextFieldTextStyle(isDark),
                             shape = RoundedCornerShape(12.dp),
                             colors = fieldColors
                         )
@@ -159,6 +160,7 @@ private fun AuthScreen(management: Boolean) {
                         onValueChange = { identity = it },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
+                        textStyle = salonTextFieldTextStyle(isDark),
                         shape = RoundedCornerShape(12.dp),
                         colors = fieldColors,
                         keyboardOptions = KeyboardOptions(
@@ -185,6 +187,7 @@ private fun AuthScreen(management: Boolean) {
                             onValueChange = { code = it },
                             label = { Text("Verification code") },
                             singleLine = true,
+                            textStyle = salonTextFieldTextStyle(isDark),
                             shape = RoundedCornerShape(12.dp),
                             colors = fieldColors,
                             modifier = Modifier.fillMaxWidth(),
@@ -199,6 +202,7 @@ private fun AuthScreen(management: Boolean) {
                             label = { Text(if (mode == "recovery") "New password" else "Password") },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
+                            textStyle = salonTextFieldTextStyle(isDark),
                             shape = RoundedCornerShape(12.dp),
                             colors = fieldColors,
                             trailingIcon = {
@@ -447,7 +451,7 @@ private data class Tab(val route:String,val label:String)
     }
 }
 @Composable private fun Page(content:@Composable ColumnScope.()->Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().padding(horizontal=20.dp,vertical=12.dp),
+    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(horizontal=20.dp,vertical=12.dp),
         verticalArrangement=Arrangement.spacedBy(11.dp),content=content)
 }
 @OptIn(ExperimentalMaterial3Api::class)
@@ -470,7 +474,7 @@ private fun ChangePasswordSheet(open: Boolean, onDismiss: () -> Unit) {
         containerColor = MaterialTheme.colorScheme.surfaceContainer
     ) {
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 22.dp, vertical = 12.dp),
+            Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Section("Change password")
@@ -484,6 +488,7 @@ private fun ChangePasswordSheet(open: Boolean, onDismiss: () -> Unit) {
                 onValueChange = { newPassword = it },
                 label = { Text("New password (min ${SalonRules.MIN_PASSWORD_LENGTH} characters)") },
                 singleLine = true,
+                textStyle = salonTextFieldTextStyle(isDark),
                 shape = RoundedCornerShape(12.dp),
                 colors = fieldColors,
                 isError = passwordError != null,
@@ -502,6 +507,7 @@ private fun ChangePasswordSheet(open: Boolean, onDismiss: () -> Unit) {
                 onValueChange = { confirmPassword = it },
                 label = { Text("Confirm new password") },
                 singleLine = true,
+                textStyle = salonTextFieldTextStyle(isDark),
                 shape = RoundedCornerShape(12.dp),
                 colors = fieldColors,
                 isError = confirmError != null,

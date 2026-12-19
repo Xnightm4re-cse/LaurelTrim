@@ -19,6 +19,16 @@ data class BookingSelection(val serviceId: String, val stylistId: String?, val d
     fun withStylist(value: String?) = copy(stylistId = value, start = null)
 }
 
+data class PeopleFilter(
+    val search: String = "",
+    val page: Int = 0,
+    val tier: String? = null,
+    val inactiveDays: Int? = null
+) {
+    fun cacheKey(): String =
+        "search=$search|page=$page|tier=${tier.orEmpty()}|inactive_days=${inactiveDays?.toString().orEmpty()}"
+}
+
 object SalonRules {
     fun validServer(value: String): Boolean = runCatching {
         val uri = URI(value)
@@ -151,6 +161,14 @@ object SalonRules {
             }
             if (last() != min) add(min)
         }
+    }
+
+    fun peopleFilter(search: String, page: Int, tier: String, inactiveDays: String): PeopleFilter {
+        val cleanSearch = search.trim()
+        val cleanPage = page.coerceAtLeast(0)
+        val cleanTier = tier.trim().uppercase(Locale.ROOT).takeIf { it in setOf("REGULAR", "PREMIUM", "ELITE") }
+        val cleanInactiveDays = inactiveDays.trim().toIntOrNull()?.takeIf { it > 0 }
+        return PeopleFilter(cleanSearch, cleanPage, cleanTier, cleanInactiveDays)
     }
 
     fun visitTransitions(status: String, desk: Boolean, assigned: Boolean, customer: Boolean, future: Boolean): List<String> =

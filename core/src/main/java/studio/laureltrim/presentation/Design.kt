@@ -17,6 +17,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -36,10 +40,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -60,6 +67,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import studio.laureltrim.contract.*
 import studio.laureltrim.core.R
+import studio.laureltrim.domain.PeopleFilter
 import studio.laureltrim.domain.SalonRules
 
 val CharcoalBg = Color(0xFF0A0A0C)
@@ -931,17 +939,80 @@ fun Money(v: String) {
 }
 
 @Composable
-fun salonTextFieldColors(isDark: Boolean) = OutlinedTextFieldDefaults.colors(
-    focusedContainerColor = if (isDark) ElevatedSurface else Color.White,
-    unfocusedContainerColor = if (isDark) GraphiteSurface else Color(0xFFFAF7F2),
-    focusedBorderColor = if (isDark) ChampagneGold else AntiqueBronze,
-    unfocusedBorderColor = if (isDark) ChampagneGold.copy(alpha = 0.24f) else AntiqueBronze.copy(alpha = 0.34f),
-    focusedLabelColor = if (isDark) ChampagneGold else AntiqueBronze,
-    unfocusedLabelColor = if (isDark) MutedWarmGray else Color(0xFF5D564C),
-    cursorColor = if (isDark) ChampagneGold else AntiqueBronze,
-    focusedTextColor = if (isDark) WarmIvory else Color(0xFF111114),
-    unfocusedTextColor = if (isDark) WarmIvory else Color(0xFF111114)
-)
+fun salonTextFieldColors(isDark: Boolean): TextFieldColors {
+    val accent = if (isDark) ChampagneGold else AntiqueBronze
+    val textColor = if (isDark) WarmIvory else Color(0xFF111114)
+    val muted = if (isDark) MutedWarmGray else Color(0xFF5D564C)
+    return OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = if (isDark) ElevatedSurface else Color.White,
+        unfocusedContainerColor = if (isDark) GraphiteSurface else Color(0xFFFAF7F2),
+        focusedBorderColor = accent,
+        unfocusedBorderColor = accent.copy(alpha = if (isDark) 0.24f else 0.34f),
+        focusedLabelColor = accent,
+        unfocusedLabelColor = muted,
+        cursorColor = accent,
+        focusedTextColor = textColor,
+        unfocusedTextColor = textColor,
+        focusedPlaceholderColor = muted,
+        unfocusedPlaceholderColor = muted,
+        focusedLeadingIconColor = accent,
+        unfocusedLeadingIconColor = muted,
+        focusedTrailingIconColor = accent,
+        unfocusedTrailingIconColor = muted,
+        selectionColors = TextSelectionColors(
+            handleColor = accent,
+            backgroundColor = accent.copy(alpha = 0.28f)
+        )
+    )
+}
+
+@Composable
+fun salonTextFieldTextStyle(isDark: Boolean): TextStyle =
+    MaterialTheme.typography.bodyLarge.copy(color = if (isDark) WarmIvory else Color(0xFF111114))
+
+@Composable
+fun SalonSearchField(
+    state: TextFieldState,
+    label: String,
+    placeholder: String,
+    onSearch: () -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isDark = LocalSalonDarkTheme.current
+    val accent = if (isDark) ChampagneGold else AntiqueBronze
+    OutlinedTextField(
+        state = state,
+        modifier = modifier.fillMaxWidth(),
+        textStyle = salonTextFieldTextStyle(isDark),
+        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        placeholder = { Text(placeholder, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        lineLimits = TextFieldLineLimits.SingleLine,
+        shape = RoundedCornerShape(12.dp),
+        colors = salonTextFieldColors(isDark),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        onKeyboardAction = { onSearch() },
+        trailingIcon = if (state.text.isNotEmpty()) {
+            {
+                IconButton(
+                    onClick = {
+                        state.clearText()
+                        onClear()
+                    },
+                    modifier = Modifier.semantics { contentDescription = "Clear search" }
+                ) {
+                    Text(
+                        "✕",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = accent
+                    )
+                }
+            }
+        } else {
+            null
+        }
+    )
+}
 
 @Composable
 fun MembershipTierSelector(
@@ -962,21 +1033,29 @@ fun MembershipTierSelector(
     )
 }
 
+fun peopleQueryJson(filter: PeopleFilter): JSONObject = obj(
+    "search" to filter.search,
+    "page" to filter.page,
+    "tier" to filter.tier,
+    "inactive_days" to filter.inactiveDays?.toString()
+)
+
 @Composable
 fun Remote(
     section: String,
     input: JSONObject = obj(),
     keepPrevious: Boolean = false,
+    previousKey: Any = section,
     content: @Composable (JSONObject) -> Unit
 ) {
     val model = LocalModel.current; val revision = LocalScreen.current.revision; var retry by remember { mutableIntStateOf(0) }
     val keyInput = input.toString()
-    var lastReady by remember(section) { mutableStateOf<JSONObject?>(null) }
+    var lastReady by remember(section, previousKey) { mutableStateOf<JSONObject?>(null) }
     key(section, keyInput) {
         val initial = remember(section, keyInput) { model.peek(section, input) }
         val result by produceState<Load<JSONObject>>(
             initialValue = if (initial != null) Load.Ready(initial) else Load.Loading,
-            revision, retry
+            section, keyInput, revision, retry
         ) {
             val hasData = value is Load.Ready
             val silent = hasData && retry == 0
@@ -1048,13 +1127,69 @@ fun List<JSONObject>.choices(key: String = "name") = map { Choice(it.str("id"), 
 
 @Composable
 fun Select(title: String, items: List<Choice>, value: String, changed: (String) -> Unit) {
+    val isDark = LocalSalonDarkTheme.current
+    val hasBlankOption = items.any { it.value.isBlank() }
+    val isFiltered = hasBlankOption && value.isNotBlank()
+    val accent = if (isDark) ChampagneGold else AntiqueBronze
+    val selectedLabel = items.firstOrNull { it.value == value }?.label ?: "Choose"
     var open by remember { mutableStateOf(false) }
     Box {
-        OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
-            Text(title + " · " + (items.firstOrNull { it.value == value }?.label ?: "Choose"), Modifier.weight(1f)); Text("▾")
+        OutlinedButton(
+            onClick = { open = true },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (isFiltered) accent.copy(alpha = 0.72f) else MaterialTheme.colorScheme.outline.copy(alpha = if (isDark) 0.36f else 0.48f)
+            ),
+            colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = if (isFiltered) accent.copy(alpha = if (isDark) 0.14f else 0.08f) else Color.Transparent,
+                contentColor = if (isFiltered) accent else MaterialTheme.colorScheme.onSurface
+            )
+        ) {
+            Text(
+                text = "$title · $selectedLabel",
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelLarge
+            )
+            Spacer(Modifier.width(4.dp))
+            Text("▾", style = MaterialTheme.typography.labelLarge)
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }, modifier = Modifier.heightIn(max = 360.dp)) {
-            items.forEach { DropdownMenuItem(text = { Text(it.label) }, onClick = { changed(it.value); open = false }) }
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.heightIn(max = 360.dp)
+        ) {
+            items.forEach { option ->
+                val selected = option.value == value
+                DropdownMenuItem(
+                    text = {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = option.label,
+                                modifier = Modifier.weight(1f),
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selected) accent else MaterialTheme.colorScheme.onSurface
+                            )
+                            if (selected) {
+                                Text("✓", color = accent, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    },
+                    onClick = {
+                        changed(option.value)
+                        open = false
+                    }
+                )
+            }
         }
     }
 }
@@ -1106,13 +1241,14 @@ fun EditAction(
             fields.forEach { put(it.key, if (it.type == "tier" && it.initial.isBlank()) "REGULAR" else it.initial) }
         }
     }
+    val isDark = LocalSalonDarkTheme.current
     ModalBottomSheet(
         onDismissRequest = { if (!state.busy) open = false },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surfaceContainer
     ) {
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 22.dp, vertical = 12.dp),
+            Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Section(label); if (detail.isNotBlank()) Text(detail)
@@ -1137,6 +1273,9 @@ fun EditAction(
                     }
                     else -> OutlinedTextField(
                         value, set, label = { Text(f.title) }, singleLine = f.type != "long", modifier = Modifier.fillMaxWidth(),
+                        textStyle = salonTextFieldTextStyle(isDark),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = salonTextFieldColors(isDark),
                         isError = error != null,
                         supportingText = error?.let { msg -> { Text(msg) } },
                         visualTransformation = if (f.type == "password") PasswordVisualTransformation() else VisualTransformation.None,

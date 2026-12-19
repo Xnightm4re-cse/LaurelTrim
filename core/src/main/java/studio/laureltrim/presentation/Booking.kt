@@ -10,8 +10,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -21,7 +22,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -34,6 +34,8 @@ import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import org.json.JSONObject
 import studio.laureltrim.contract.*
 import studio.laureltrim.domain.*
@@ -128,24 +130,27 @@ private fun CustomerBookingPicker(
     val state = LocalScreen.current
     val model = LocalModel.current
     val isDark = LocalSalonDarkTheme.current
-    var queryText by rememberSaveable { mutableStateOf("") }
+    val queryState = rememberTextFieldState()
     var search by rememberSaveable { mutableStateOf("") }
     var page by rememberSaveable(search) { mutableIntStateOf(0) }
     var expanded by rememberSaveable { mutableStateOf(selectedId.isBlank()) }
 
-    LaunchedEffect(queryText) {
-        val trimmed = queryText.trim()
-        if (trimmed == search) return@LaunchedEffect
-        delay(280)
-        search = trimmed
-        page = 0
+    LaunchedEffect(queryState) {
+        snapshotFlow { queryState.text.toString().trim() }
+            .distinctUntilChanged()
+            .collectLatest { trimmed ->
+                if (trimmed == search) return@collectLatest
+                delay(280)
+                search = trimmed
+                page = 0
+            }
     }
 
     val normalizedTier = selectedTier.trim().uppercase(Locale.ROOT).takeIf { it in setOf("REGULAR", "PREMIUM", "ELITE") } ?: "REGULAR"
     val canSetTier = state.can("crm.manage") || state.can("schedule.manage")
 
     Column(
-        modifier = Modifier.fillMaxWidth().animateContentSize(SalonMotion.IntSizeSpring),
+        modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         TactileCard(
@@ -263,7 +268,7 @@ private fun CustomerBookingPicker(
                                 ""
                             )
                             search = ""
-                            queryText = ""
+                            queryState.clearText()
                             page = 0
                             expanded = false
                         }
@@ -296,7 +301,7 @@ private fun CustomerBookingPicker(
                             ""
                         )
                         search = ""
-                        queryText = ""
+                        queryState.clearText()
                         page = 0
                         expanded = false
                     }
@@ -316,30 +321,18 @@ private fun CustomerBookingPicker(
 
         if (expanded) {
             TactileCard(elevated = true, contentPadding = PaddingValues(14.dp)) {
-                OutlinedTextField(
-                    value = queryText,
-                    onValueChange = { queryText = it },
-                    label = { Text("Search name, phone, email or ID") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = salonTextFieldColors(isDark),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = {
-                        search = queryText.trim()
+                SalonSearchField(
+                    state = queryState,
+                    label = "Search customers",
+                    placeholder = "Name, phone, email or ID",
+                    onSearch = {
+                        search = queryState.text.toString().trim()
                         page = 0
-                    }),
-                    trailingIcon = {
-                        if (queryText.isNotEmpty()) {
-                            TextButton(onClick = {
-                                queryText = ""
-                                search = ""
-                                page = 0
-                            }) {
-                                Text("✕", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
                     },
-                    modifier = Modifier.fillMaxWidth()
+                    onClear = {
+                        search = ""
+                        page = 0
+                    }
                 )
                 Remote("people", obj("search" to search, "page" to page), keepPrevious = true) { peopleData ->
                     val customers = peopleData.rows("customers")

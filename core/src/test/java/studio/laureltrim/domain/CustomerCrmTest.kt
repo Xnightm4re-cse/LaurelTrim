@@ -36,4 +36,41 @@ class CustomerCrmTest {
         assertNull(SalonRules.fieldError("email", "guest@salon.com", required = false))
         assertNotNull(SalonRules.fieldError("email", "bad-email", required = false))
     }
+
+    @Test
+    fun peopleFilterNormalizesTierActivityAndProducesDistinctCacheKeys() {
+        val all = SalonRules.peopleFilter(search = "  imran  ", page = -2, tier = "", inactiveDays = "")
+        assertEquals("imran", all.search)
+        assertEquals(0, all.page)
+        assertNull(all.tier)
+        assertNull(all.inactiveDays)
+
+        val regular = SalonRules.peopleFilter("imran", 0, "regular", "")
+        val premium = SalonRules.peopleFilter("imran", 0, "PREMIUM", "")
+        val elite = SalonRules.peopleFilter("imran", 0, " Elite ", "")
+        val inactive30 = SalonRules.peopleFilter("imran", 0, "PREMIUM", "30")
+        val inactive60 = SalonRules.peopleFilter("imran", 0, "PREMIUM", "60")
+        val inactiveInvalid = SalonRules.peopleFilter("imran", 0, "ALL", "abc")
+        val inactiveZero = SalonRules.peopleFilter("imran", 0, "REGULAR", "0")
+
+        assertEquals("REGULAR", regular.tier)
+        assertEquals("PREMIUM", premium.tier)
+        assertEquals("ELITE", elite.tier)
+        assertEquals(30, inactive30.inactiveDays)
+        assertEquals(60, inactive60.inactiveDays)
+        assertNull(inactiveInvalid.tier)
+        assertNull(inactiveInvalid.inactiveDays)
+        assertNull(inactiveZero.inactiveDays)
+
+        val distinctKeys = setOf(
+            all.cacheKey(),
+            regular.cacheKey(),
+            premium.cacheKey(),
+            elite.cacheKey(),
+            inactive30.cacheKey(),
+            inactive60.cacheKey()
+        )
+        assertEquals(6, distinctKeys.size)
+        assertEquals(all.cacheKey(), SalonRules.peopleFilter("imran", 0, "All Tiers", "0").cacheKey())
+    }
 }
