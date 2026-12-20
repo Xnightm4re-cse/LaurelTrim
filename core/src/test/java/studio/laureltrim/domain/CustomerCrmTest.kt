@@ -1,5 +1,6 @@
 package studio.laureltrim.domain
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -72,5 +73,85 @@ class CustomerCrmTest {
         )
         assertEquals(6, distinctKeys.size)
         assertEquals(all.cacheKey(), SalonRules.peopleFilter("imran", 0, "All Tiers", "0").cacheKey())
+    }
+
+    @Test
+    fun peopleFilterBuildsExactSalonViewQueryParamsAndMatchesTierDefensively() {
+        val unfiltered = SalonRules.peopleFilter("", 0, "", "").toQueryParams()
+        assertEquals(mapOf("search" to "", "page" to 0), unfiltered)
+        assertFalse("tier" in unfiltered)
+        assertFalse("inactive_days" in unfiltered)
+
+        val regular = SalonRules.peopleFilter("", 0, "REGULAR", "").toQueryParams()
+        assertEquals(mapOf("search" to "", "page" to 0, "tier" to "REGULAR"), regular)
+
+        val premium = SalonRules.peopleFilter("nadia", 0, "PREMIUM", "").toQueryParams()
+        assertEquals(mapOf("search" to "nadia", "page" to 0, "tier" to "PREMIUM"), premium)
+
+        val eliteInactive = SalonRules.peopleFilter("", 1, "ELITE", "90").toQueryParams()
+        assertEquals(
+            mapOf("search" to "", "page" to 1, "tier" to "ELITE", "inactive_days" to "90"),
+            eliteInactive
+        )
+
+        val premiumFilter = SalonRules.peopleFilter("", 0, "PREMIUM", "")
+        assertTrue(premiumFilter.matchesTier("PREMIUM"))
+        assertTrue(premiumFilter.matchesTier(" premium "))
+        assertFalse(premiumFilter.matchesTier("REGULAR"))
+        assertFalse(premiumFilter.matchesTier("ELITE"))
+        assertFalse(premiumFilter.matchesTier(""))
+        assertFalse(premiumFilter.matchesTier(null))
+
+        val regularFilter = SalonRules.peopleFilter("", 0, "REGULAR", "")
+        assertTrue(regularFilter.matchesTier("REGULAR"))
+        assertTrue(regularFilter.matchesTier(""))
+        assertTrue(regularFilter.matchesTier(null))
+        assertFalse(regularFilter.matchesTier("PREMIUM"))
+
+        val allFilter = SalonRules.peopleFilter("", 0, "", "")
+        assertTrue(allFilter.matchesTier("REGULAR"))
+        assertTrue(allFilter.matchesTier("PREMIUM"))
+        assertTrue(allFilter.matchesTier("ELITE"))
+    }
+
+    @Test
+    fun refreshCacheIsolatesPeopleEntriesByFullParamsKey() = runBlocking {
+        val cache = RefreshCache<List<String>>()
+        val fetchedParams = mutableListOf<Map<String, Any>>()
+
+        suspend fun loadFilter(filter: PeopleFilter, response: List<String>): List<String> {
+            val key = "profile-1|people|" + filter.cacheKey()
+            return cache.load(key) {
+                fetchedParams.add(filter.toQueryParams())
+                response
+            }
+        }
+
+        val allFilter = SalonRules.peopleFilter("", 0, "", "")
+        val regularFilter = SalonRules.peopleFilter("", 0, "REGULAR", "")
+        val premiumFilter = SalonRules.peopleFilter("", 0, "PREMIUM", "")
+        val eliteFilter = SalonRules.peopleFilter("", 0, "ELITE", "")
+        val inactive30Filter = SalonRules.peopleFilter("", 0, "", "30")
+        val searchFilter = SalonRules.peopleFilter("imran", 0, "", "")
+
+        assertEquals(listOf("Imran", "Nadia", "Farhan"), loadFilter(allFilter, listOf("Imran", "Nadia", "Farhan")))
+        assertEquals(listOf("Imran"), loadFilter(regularFilter, listOf("Imran")))
+        assertEquals(listOf("Nadia"), loadFilter(premiumFilter, listOf("Nadia")))
+        assertEquals(listOf("Farhan"), loadFilter(eliteFilter, listOf("Farhan")))
+        assertEquals(listOf("Farhan"), loadFilter(inactive30Filter, listOf("Farhan")))
+        assertEquals(listOf("Imran"), loadFilter(searchFilter, listOf("Imran")))
+
+        // Each distinct filter triggered its own isolated fetch (never returning cached unfiltered rows)
+        assertEquals(6, fetchedParams.size)
+        assertEquals(mapOf("search" to "", "page" to 0), fetchedParams[0])
+        assertEquals(mapOf("search" to "", "page" to 0, "tier" to "REGULAR"), fetchedParams[1])
+        assertEquals(mapOf("search" to "", "page" to 0, "tier" to "PREMIUM"), fetchedParams[2])
+        assertEquals(mapOf("search" to "", "page" to 0, "tier" to "ELITE"), fetchedParams[3])
+        assertEquals(mapOf("search" to "", "page" to 0, "inactive_days" to "30"), fetchedParams[4])
+        assertEquals(mapOf("search" to "imran", "page" to 0), fetchedParams[5])
+
+        // Re-selecting a cached filter hits its exact isolated entry without leaking other filters
+        assertEquals(listOf("Nadia"), loadFilter(premiumFilter, listOf("SHOULD_NOT_FETCH")))
+        assertEquals(6, fetchedParams.size)
     }
 }

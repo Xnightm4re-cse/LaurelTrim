@@ -135,8 +135,8 @@ class SalonViewModel @Inject constructor(private val repository: SalonWorkspace,
         }
     }
 
-    private fun cacheKey(section: String, input: JSONObject): String =
-        mutable.value.identity.child("profile").str("id") + "|" + section + "|" + input.toString()
+    internal fun cacheKey(section: String, input: JSONObject): String =
+        mutable.value.identity.child("profile").str("id") + "|" + section + "|" + canonicalJson(input)
 
     fun peek(section: String, input: JSONObject): JSONObject? = cache.peek(cacheKey(section, input))
 

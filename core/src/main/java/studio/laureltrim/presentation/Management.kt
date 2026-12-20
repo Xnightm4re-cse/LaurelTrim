@@ -16,8 +16,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.clearText
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -35,8 +33,6 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
 import org.json.JSONObject
 import studio.laureltrim.contract.*
 import studio.laureltrim.domain.SalonRules
@@ -764,21 +760,18 @@ fun Shift() {
 fun People(go: (String) -> Unit) {
     val s = LocalScreen.current
     val isDark = LocalSalonDarkTheme.current
-    val queryState = rememberTextFieldState()
+    var query by rememberSaveable { mutableStateOf("") }
     var search by rememberSaveable { mutableStateOf("") }
     var inactivity by rememberSaveable { mutableStateOf("") }
     var tierFilter by rememberSaveable { mutableStateOf("") }
     var page by rememberSaveable(search, tierFilter, inactivity) { mutableIntStateOf(0) }
 
-    LaunchedEffect(queryState) {
-        snapshotFlow { queryState.text.toString().trim() }
-            .distinctUntilChanged()
-            .collectLatest { trimmed ->
-                if (trimmed == search) return@collectLatest
-                delay(280)
-                search = trimmed
-                page = 0
-            }
+    LaunchedEffect(query) {
+        val trimmed = query.trim()
+        if (trimmed == search) return@LaunchedEffect
+        delay(280)
+        search = trimmed
+        page = 0
     }
 
     val peopleFilter = SalonRules.peopleFilter(
@@ -791,14 +784,16 @@ fun People(go: (String) -> Unit) {
 
     Section("Customer CRM & Directory")
     SalonSearchField(
-        state = queryState,
+        value = query,
+        onValueChange = { query = it },
         label = "Search customers",
         placeholder = "Name, phone, email or ID",
         onSearch = {
-            search = queryState.text.toString().trim()
+            search = query.trim()
             page = 0
         },
         onClear = {
+            query = ""
             search = ""
             page = 0
         }
@@ -843,43 +838,62 @@ fun People(go: (String) -> Unit) {
                 }
             }
         }
-        EditAction("Add New Customer", "customer_create", crmCustomerFields()) {
-            queryState.clearText()
-            search = ""
-            tierFilter = ""
-            inactivity = ""
-            page = 0
-        }
+        EditAction(
+            label = "Add New Customer",
+            action = "customer_create",
+            fields = crmCustomerFields(),
+            complete = {
+                query = ""
+                search = ""
+                tierFilter = ""
+                inactivity = ""
+                page = 0
+            }
+        )
     } else if (s.can("schedule.manage")) {
         EditAction(
-            "Add Walk-in Customer",
-            "walk_in",
-            listOf(
+            label = "Add Walk-in Customer",
+            action = "walk_in",
+            fields = listOf(
                 Field("name", "Customer Name"),
                 Field("phone", "Phone number", type = "phone", required = false),
                 Field("membership_tier", "Membership Tier", "REGULAR", type = "tier")
-            )
-        ) {
-            queryState.clearText()
-            search = ""
-            page = 0
-        }
+            ),
+            complete = {
+                query = ""
+                search = ""
+                page = 0
+            }
+        )
     }
 
     Remote(
-        "people",
-        peopleInput,
+        section = "people",
+        input = peopleInput,
         keepPrevious = true,
-        previousKey = peopleFilter.tier to peopleFilter.inactiveDays
+        previousKey = peopleFilter.tier to peopleFilter.inactiveDays,
+        showInFlightProgress = true
     ) { d ->
-        val customers = d.rows("customers")
+        val rawCustomers = d.rows("customers")
+        val customers = rawCustomers.filter { peopleFilter.matchesTier(it.str("tier")) }
         if (customers.isEmpty()) {
             val emptyMessage = if (peopleFilter.tier != null) {
                 "No ${SalonRules.label(peopleFilter.tier)} customer profiles match the current filters."
             } else {
                 "No matching customer profiles found."
             }
-            Empty(emptyMessage)
+            TactileCard {
+                Empty(emptyMessage)
+                if (query.isNotBlank() || search.isNotBlank() || tierFilter.isNotBlank() || inactivity.isNotBlank()) {
+                    Action("Reset filters") {
+                        query = ""
+                        search = ""
+                        tierFilter = ""
+                        inactivity = ""
+                        page = 0
+                    }
+                }
+            }
         }
         customers.forEach { c ->
             key(c.str("id")) {
@@ -949,7 +963,7 @@ fun People(go: (String) -> Unit) {
                 }
             }
         }
-        Pager(page, customers.size) { page = it }
+        Pager(page, rawCustomers.size) { page = it }
     }
 }
 @Composable

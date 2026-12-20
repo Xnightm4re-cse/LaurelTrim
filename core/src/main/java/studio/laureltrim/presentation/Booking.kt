@@ -11,8 +11,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.clearText
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -34,8 +32,6 @@ import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
 import org.json.JSONObject
 import studio.laureltrim.contract.*
 import studio.laureltrim.domain.*
@@ -130,20 +126,17 @@ private fun CustomerBookingPicker(
     val state = LocalScreen.current
     val model = LocalModel.current
     val isDark = LocalSalonDarkTheme.current
-    val queryState = rememberTextFieldState()
+    var query by rememberSaveable { mutableStateOf("") }
     var search by rememberSaveable { mutableStateOf("") }
     var page by rememberSaveable(search) { mutableIntStateOf(0) }
     var expanded by rememberSaveable { mutableStateOf(selectedId.isBlank()) }
 
-    LaunchedEffect(queryState) {
-        snapshotFlow { queryState.text.toString().trim() }
-            .distinctUntilChanged()
-            .collectLatest { trimmed ->
-                if (trimmed == search) return@collectLatest
-                delay(280)
-                search = trimmed
-                page = 0
-            }
+    LaunchedEffect(query) {
+        val trimmed = query.trim()
+        if (trimmed == search) return@LaunchedEffect
+        delay(280)
+        search = trimmed
+        page = 0
     }
 
     val normalizedTier = selectedTier.trim().uppercase(Locale.ROOT).takeIf { it in setOf("REGULAR", "PREMIUM", "ELITE") } ?: "REGULAR"
@@ -268,7 +261,7 @@ private fun CustomerBookingPicker(
                                 ""
                             )
                             search = ""
-                            queryState.clearText()
+                            query = ""
                             page = 0
                             expanded = false
                         }
@@ -301,7 +294,7 @@ private fun CustomerBookingPicker(
                             ""
                         )
                         search = ""
-                        queryState.clearText()
+                        query = ""
                         page = 0
                         expanded = false
                     }
@@ -322,19 +315,21 @@ private fun CustomerBookingPicker(
         if (expanded) {
             TactileCard(elevated = true, contentPadding = PaddingValues(14.dp)) {
                 SalonSearchField(
-                    state = queryState,
+                    value = query,
+                    onValueChange = { query = it },
                     label = "Search customers",
                     placeholder = "Name, phone, email or ID",
                     onSearch = {
-                        search = queryState.text.toString().trim()
+                        search = query.trim()
                         page = 0
                     },
                     onClear = {
+                        query = ""
                         search = ""
                         page = 0
                     }
                 )
-                Remote("people", obj("search" to search, "page" to page), keepPrevious = true) { peopleData ->
+                Remote("people", obj("search" to search, "page" to page), keepPrevious = true, showInFlightProgress = true) { peopleData ->
                     val customers = peopleData.rows("customers")
                     if (customers.isEmpty()) {
                         Empty("No matching customers found.")
@@ -596,7 +591,16 @@ fun Booking(initial: String, customer: String, visit: String, done: () -> Unit) 
                                     Detail("Customer required", "Select a customer or add a walk-in above before requesting a quote or confirming this appointment.")
                                 }
                             } else {
-                                OutlinedTextField(promoText, { promoText = it }, label = { Text("Promotional code (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                OutlinedTextField(
+                                    value = promoText,
+                                    onValueChange = { promoText = it },
+                                    label = { Text("Promotional code (optional)") },
+                                    singleLine = true,
+                                    textStyle = salonTextFieldTextStyle(isDark),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = salonTextFieldColors(isDark),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                                 Action("Apply code", promoText.trim() != applied) { applied = promoText.trim() }
                                 key(effectiveCustomer, applied, start, selectedCustomerTier, quoteVersion) {
                                     val quote by produceState<Load<AppointmentQuote>>(Load.Loading) {
@@ -1005,6 +1009,9 @@ fun Visits(go: (String) -> Unit, management: Boolean, customer: String? = null) 
                             value = notesDraft,
                             onValueChange = { notesDraft = it },
                             label = { Text("Notes") },
+                            textStyle = salonTextFieldTextStyle(isDark),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = salonTextFieldColors(isDark),
                             modifier = Modifier.fillMaxWidth()
                         )
                     },
@@ -1036,6 +1043,9 @@ fun Visits(go: (String) -> Unit, management: Boolean, customer: String? = null) 
                                 value = commentDraft,
                                 onValueChange = { commentDraft = it },
                                 label = { Text("Review") },
+                                textStyle = salonTextFieldTextStyle(isDark),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = salonTextFieldColors(isDark),
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }

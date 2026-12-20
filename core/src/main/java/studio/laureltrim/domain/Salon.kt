@@ -25,8 +25,21 @@ data class PeopleFilter(
     val tier: String? = null,
     val inactiveDays: Int? = null
 ) {
+    fun toQueryParams(): Map<String, Any> = linkedMapOf<String, Any>().apply {
+        put("search", search)
+        put("page", page)
+        if (tier != null) put("tier", tier)
+        if (inactiveDays != null) put("inactive_days", inactiveDays.toString())
+    }
+
     fun cacheKey(): String =
         "search=$search|page=$page|tier=${tier.orEmpty()}|inactive_days=${inactiveDays?.toString().orEmpty()}"
+
+    fun matchesTier(customerTier: String?): Boolean {
+        val expected = tier ?: return true
+        val actual = customerTier?.trim()?.uppercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: "REGULAR"
+        return actual == expected
+    }
 }
 
 object SalonRules {

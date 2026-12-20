@@ -51,8 +51,12 @@
 -keep class studio.laureltrim.contract.ApiError { *; }
 -keep class studio.laureltrim.domain.Session { *; }
 -keep class studio.laureltrim.domain.BookingSelection { *; }
+-keep class studio.laureltrim.domain.PeopleFilter { *; }
+-keep class studio.laureltrim.domain.RefreshCache { *; }
 -keep class studio.laureltrim.domain.AppointmentRequest { *; }
 -keep class studio.laureltrim.domain.AppointmentQuote { *; }
+-keep class studio.laureltrim.presentation.Choice { *; }
+-keep class studio.laureltrim.presentation.Field { *; }
 
 # OkHttp / Okio optional JVM/TLS platform references
 -dontwarn javax.annotation.**

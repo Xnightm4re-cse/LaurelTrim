@@ -16,10 +16,8 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -972,7 +970,8 @@ fun salonTextFieldTextStyle(isDark: Boolean): TextStyle =
 
 @Composable
 fun SalonSearchField(
-    state: TextFieldState,
+    value: String,
+    onValueChange: (String) -> Unit,
     label: String,
     placeholder: String,
     onSearch: () -> Unit,
@@ -982,21 +981,22 @@ fun SalonSearchField(
     val isDark = LocalSalonDarkTheme.current
     val accent = if (isDark) ChampagneGold else AntiqueBronze
     OutlinedTextField(
-        state = state,
+        value = value,
+        onValueChange = onValueChange,
         modifier = modifier.fillMaxWidth(),
         textStyle = salonTextFieldTextStyle(isDark),
         label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         placeholder = { Text(placeholder, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        lineLimits = TextFieldLineLimits.SingleLine,
+        singleLine = true,
         shape = RoundedCornerShape(12.dp),
         colors = salonTextFieldColors(isDark),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        onKeyboardAction = { onSearch() },
-        trailingIcon = if (state.text.isNotEmpty()) {
+        keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+        trailingIcon = if (value.isNotEmpty()) {
             {
                 IconButton(
                     onClick = {
-                        state.clearText()
+                        onValueChange("")
                         onClear()
                     },
                     modifier = Modifier.semantics { contentDescription = "Clear search" }
@@ -1033,12 +1033,9 @@ fun MembershipTierSelector(
     )
 }
 
-fun peopleQueryJson(filter: PeopleFilter): JSONObject = obj(
-    "search" to filter.search,
-    "page" to filter.page,
-    "tier" to filter.tier,
-    "inactive_days" to filter.inactiveDays?.toString()
-)
+fun peopleQueryJson(filter: PeopleFilter): JSONObject = JSONObject().apply {
+    filter.toQueryParams().forEach { (k, v) -> put(k, v) }
+}
 
 @Composable
 fun Remote(
@@ -1046,19 +1043,22 @@ fun Remote(
     input: JSONObject = obj(),
     keepPrevious: Boolean = false,
     previousKey: Any = section,
+    showInFlightProgress: Boolean = false,
     content: @Composable (JSONObject) -> Unit
 ) {
     val model = LocalModel.current; val revision = LocalScreen.current.revision; var retry by remember { mutableIntStateOf(0) }
-    val keyInput = input.toString()
+    val keyInput = canonicalJson(input)
     var lastReady by remember(section, previousKey) { mutableStateOf<JSONObject?>(null) }
     key(section, keyInput) {
         val initial = remember(section, keyInput) { model.peek(section, input) }
+        var inFlight by remember(section, keyInput) { mutableStateOf(initial == null) }
         val result by produceState<Load<JSONObject>>(
             initialValue = if (initial != null) Load.Ready(initial) else Load.Loading,
             section, keyInput, revision, retry
         ) {
             val hasData = value is Load.Ready
             val silent = hasData && retry == 0
+            inFlight = true
             try {
                 val fresh = model.read(section, input, silent = silent)
                 lastReady = fresh
@@ -1070,20 +1070,23 @@ fun Remote(
                 } else if (!hasData) {
                     value = Load.Failed(model.handle(e))
                 }
+            } finally {
+                inFlight = false
             }
         }
         when (val r = result) {
             Load.Loading -> {
                 val prev = lastReady
+                LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp))
                 if (keepPrevious && prev != null) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
                     content(prev)
-                } else {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
             }
             is Load.Failed -> Panel { Text(r.message); Action("Retry") { retry++ } }
             is Load.Ready -> {
+                if (showInFlightProgress && inFlight) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+                }
                 LaunchedEffect(r.value) { lastReady = r.value }
                 content(r.value)
             }
@@ -1228,9 +1231,9 @@ fun EditAction(
     fields: List<Field> = emptyList(),
     extra: JSONObject = obj(),
     detail: String = "",
+    trigger: (@Composable (onClick: () -> Unit) -> Unit)? = null,
     onSubmitted: (JSONObject, JSONObject) -> Unit = { _, _ -> },
-    complete: (JSONObject) -> Unit = {},
-    trigger: (@Composable (onClick: () -> Unit) -> Unit)? = null
+    complete: (JSONObject) -> Unit = {}
 ) {
     val model = LocalModel.current; val state = LocalScreen.current
     var open by remember { mutableStateOf(false) }
