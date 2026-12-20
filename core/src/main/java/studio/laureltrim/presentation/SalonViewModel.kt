@@ -38,6 +38,7 @@ data class ScreenState(
     val currency get() = identity.child("branch").str("currency")
     val staffId get() = identity.child("staff").str("id")
     val unreadCount: Int get() = identity.optInt("unread", 0).coerceAtLeast(0)
+    val isOwner: Boolean get() = identity.rows("roles").any { it.str("code").equals("owner", ignoreCase = true) }
     fun can(permission: String) = permission in identity.strings("permissions")
 }
 sealed interface Load<out T> {
@@ -165,12 +166,24 @@ class SalonViewModel @Inject constructor(private val repository: SalonWorkspace,
         viewModelScope.launch {
             try {
                 val result = operation()
+                if (action == "customers_delete" || action == "staff_delete") {
+                    cache.clear()
+                }
                 refresh()
                 val code = result.str("employee_code")
                 notice(if (code.isNotBlank()) "Employee ID · " + code else when(action) {
                     "book" -> if(result.str("status")=="pending") "Appointment awaiting approval" else "Appointment confirmed"; "reschedule" -> "Appointment rescheduled"; "checkout" -> "Refresh your wallet after checkout"
                     "online_refund" -> "Refund submitted for verification"; "update_email" -> "Check your email to confirm the change"
-                    "update_password" -> "Password updated"; else -> "Saved"
+                    "update_password" -> "Password updated"
+                    "customers_delete" -> {
+                        val n = result.optInt("deleted_count", 1)
+                        if (n == 1) "Customer permanently deleted" else "$n customers permanently deleted"
+                    }
+                    "staff_delete" -> {
+                        val n = result.optInt("deleted_count", 1)
+                        if (n == 1) "Staff account permanently deleted" else "$n staff accounts permanently deleted"
+                    }
+                    else -> "Saved"
                 })
                 done(result)
                 // Settlement already succeeded. A failed dashboard refresh must not replay the mutation.

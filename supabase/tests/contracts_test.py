@@ -200,6 +200,24 @@ class ContractTests(unittest.TestCase):
         identity_section = view_body.split("if section='identity' then", 1)[1].split("elsif section='catalog' then", 1)[0]
         self.assertIn("'photo_path',e.photo_path", identity_section)
 
+    def test_owner_only_delete_operations_and_guards(self):
+        helper = _latest_function_body("private.require_owner")
+        self.assertIn("er.role_code='owner'", helper)
+        self.assertIn("errcode='42501'", helper)
+        ops = _latest_function_body("private.operations")
+        self.assertIn("when 'customers_delete' then", ops)
+        self.assertIn("when 'staff_delete' then", ops)
+        cust_branch = ops.split("when 'customers_delete' then", 1)[1].split("when 'staff_delete' then", 1)[0]
+        self.assertIn("perform private.require_owner(b);", cust_branch)
+        self.assertIn("Staff accounts cannot be deleted from Customer CRM", cust_branch)
+        self.assertIn("'customers_delete'", cust_branch)
+        staff_branch = ops.split("when 'staff_delete' then", 1)[1].split("when 'staff_edit' then", 1)[0]
+        self.assertIn("private.require_owner(b)", staff_branch)
+        self.assertIn("You cannot delete your own account", staff_branch)
+        self.assertIn("Owner accounts cannot be deleted", staff_branch)
+        self.assertIn("set employee_id=null", staff_branch)
+        self.assertIn("'staff_delete'", staff_branch)
+
     def test_both_apps_reference_the_same_library_and_distinct_packages(self):
         for folder, target in [("app","customer"),("apps/management","management")]:
             gradle = (ROOT / folder / "build.gradle.kts").read_text()

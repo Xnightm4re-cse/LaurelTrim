@@ -154,4 +154,27 @@ class CustomerCrmTest {
         assertEquals(listOf("Nadia"), loadFilter(premiumFilter, listOf("SHOULD_NOT_FETCH")))
         assertEquals(6, fetchedParams.size)
     }
+
+    @Test
+    fun ownerDeleteHelpersProtectOwnerAndSelfAndNormalizePayloads() {
+        assertFalse(SalonRules.isDeletableStaff("emp-1", "owner", "emp-9"))
+        assertFalse(SalonRules.isDeletableStaff("emp-1", " OWNER ", "emp-9"))
+        assertFalse(SalonRules.isDeletableStaff("emp-9", "manager", "emp-9"))
+        assertFalse(SalonRules.isDeletableStaff("", "barber", "emp-9"))
+        assertTrue(SalonRules.isDeletableStaff("emp-2", "manager", "emp-9"))
+        assertTrue(SalonRules.isDeletableStaff("emp-3", "barber", "emp-9"))
+        assertTrue(SalonRules.isDeletableStaff("emp-4", "receptionist", "emp-9"))
+
+        assertEquals(
+            listOf("id-1", "id-2"),
+            SalonRules.deletePayloadIds(listOf(" id-1 ", "", "   ", "id-2", "id-1"))
+        )
+
+        assertEquals("", SalonRules.selectionPreview(emptyList()))
+        assertEquals("Imran, Nadia", SalonRules.selectionPreview(listOf("Imran", " ", "Nadia")))
+        assertEquals(
+            "A, B, C, D, E +2 more",
+            SalonRules.selectionPreview(listOf("A", "B", "C", "D", "E", "F", "G"))
+        )
+    }
 }

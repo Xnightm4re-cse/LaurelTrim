@@ -184,6 +184,22 @@ object SalonRules {
         return PeopleFilter(cleanSearch, cleanPage, cleanTier, cleanInactiveDays)
     }
 
+    fun isDeletableStaff(employeeId: String, roleCode: String, currentStaffId: String): Boolean =
+        employeeId.isNotBlank() &&
+            employeeId != currentStaffId &&
+            !roleCode.trim().equals("owner", ignoreCase = true)
+
+    fun deletePayloadIds(ids: Collection<String>): List<String> =
+        ids.map(String::trim).filter(String::isNotEmpty).distinct()
+
+    fun selectionPreview(names: List<String>, maxShown: Int = 5): String {
+        val clean = names.map(String::trim).filter(String::isNotEmpty)
+        if (clean.isEmpty()) return ""
+        val shown = clean.take(maxShown)
+        val overflow = clean.size - shown.size
+        return if (overflow > 0) "${shown.joinToString(", ")} +$overflow more" else shown.joinToString(", ")
+    }
+
     fun visitTransitions(status: String, desk: Boolean, assigned: Boolean, customer: Boolean, future: Boolean): List<String> =
         when (status) {
             "pending" -> if (desk) listOf("confirmed", "cancelled") else if (customer && future) listOf("cancelled") else emptyList()

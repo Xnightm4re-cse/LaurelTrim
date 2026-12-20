@@ -459,5 +459,208 @@ select is(
  'CRM non-numeric inactive_days does not throw 22P02 and is treated as unfiltered');
 reset role;
 select ok(exists(select 1 from audit_logs where operation='customers.update' and record_id=pg_temp.v('tier_elite_walkin')),'customer_membership_set writes an audit log entry');
+
+-- ============================================================================
+-- Owner-only customer & staff deletion (individual + batch, FK & preservation)
+-- ============================================================================
+insert into fixture_keys select n,gen_random_uuid()::text from unnest(array[
+ 'del_mgr','del_barber','del_owner2','del_cust_auth','del_cust_surviving','del_walkin_1','del_walkin_2'
+]) n;
+
+-- Create Manager, Barber, and second Owner accounts
+insert into auth.users(id,email,raw_user_meta_data,raw_app_meta_data) values
+ (pg_temp.v('del_mgr')::uuid,'del.mgr@fixture.invalid','{"full_name":"Delete Test Manager"}'::jsonb,'{"salon_staff":true}'::jsonb),
+ (pg_temp.v('del_barber')::uuid,'del.barber@fixture.invalid','{"full_name":"Delete Test Barber"}'::jsonb,'{"salon_staff":true}'::jsonb),
+ (pg_temp.v('del_owner2')::uuid,'del.owner2@fixture.invalid','{"full_name":"Second Owner"}'::jsonb,'{"salon_staff":true}'::jsonb);
+
+insert into employees(profile_id,branch_id,display_name,designation,salary,commission_pct) values
+ (pg_temp.v('del_mgr')::uuid,pg_temp.v('branch')::uuid,'Delete Test Manager','Manager',40000,0),
+ (pg_temp.v('del_barber')::uuid,pg_temp.v('branch')::uuid,'Delete Test Barber','Barber',20000,15),
+ (pg_temp.v('del_owner2')::uuid,pg_temp.v('branch')::uuid,'Second Owner','Co-Owner',50000,0);
+
+insert into fixture_keys select 'del_mgr_emp',id::text from employees where profile_id=pg_temp.v('del_mgr')::uuid;
+insert into fixture_keys select 'del_barber_emp',id::text from employees where profile_id=pg_temp.v('del_barber')::uuid;
+insert into fixture_keys select 'del_owner2_emp',id::text from employees where profile_id=pg_temp.v('del_owner2')::uuid;
+insert into fixture_keys select 'owner_emp',id::text from employees where profile_id=pg_temp.v('owner')::uuid;
+
+insert into employee_roles(employee_id,role_code) values
+ (pg_temp.v('del_mgr_emp')::uuid,'manager'),
+ (pg_temp.v('del_barber_emp')::uuid,'barber'),
+ (pg_temp.v('del_owner2_emp')::uuid,'owner');
+
+-- Populate staff operational rows for del_barber and del_mgr
+insert into skills(name) values('DeleteTestFade') on conflict(name) do nothing;
+insert into employee_skills(employee_id,skill_id) select pg_temp.v('del_barber_emp')::uuid,id from skills where name='DeleteTestFade';
+insert into employee_schedules(employee_id,weekday,opens,closes) values (pg_temp.v('del_barber_emp')::uuid,2,'10:00','18:00');
+insert into employee_attendance(employee_id,clock_in,clock_out) values (pg_temp.v('del_barber_emp')::uuid,now()-interval '2 days',now()-interval '2 days'+interval '6 hours');
+insert into leave_requests(employee_id,starts,ends,reason) values (pg_temp.v('del_barber_emp')::uuid,current_date+10,current_date+11,'Family trip');
+insert into salary_records(employee_id,amount,period) values (pg_temp.v('del_barber_emp')::uuid,20000,date_trunc('month',current_date)::date);
+insert into inventory_movements(product_id,kind,delta,unit_cost,note,actor) values (pg_temp.v('product')::uuid,'purchase',3,10,'Manager restock',pg_temp.v('del_mgr')::uuid);
+insert into private.devices(token,profile_id) values ('tok-del-barber',pg_temp.v('del_barber')::uuid);
+insert into notifications(profile_id,topic,title,body,event_key) values (pg_temp.v('del_barber')::uuid,'operations','Shift','Hello','del-barber-notif-1');
+insert into private.outbox(notification_id,token) select id,'tok-del-barber' from notifications where event_key='del-barber-notif-1';
+-- Legacy orphan customer row tied to del_barber profile (must be blocked in customers_delete, cleaned in staff_delete)
+insert into customers(profile_id,branch_id,display_name) values (pg_temp.v('del_barber')::uuid,pg_temp.v('branch')::uuid,'Barber Orphan Customer');
+insert into fixture_keys select 'barber_orphan_cust',id::text from customers where profile_id=pg_temp.v('del_barber')::uuid;
+insert into loyalty_accounts(customer_id,points) values (pg_temp.v('barber_orphan_cust')::uuid,5);
+
+-- Create richly linked customer + surviving referred customer + 2 walk-ins for batch delete
+insert into auth.users(id,email,phone,raw_user_meta_data,raw_app_meta_data) values
+ (pg_temp.v('del_cust_auth')::uuid,'del.cust@fixture.invalid','+8801799900001','{"full_name":"Delete Rich Customer"}'::jsonb,'{}'::jsonb),
+ (pg_temp.v('del_cust_surviving')::uuid,'surv.cust@fixture.invalid','+8801799900002','{"full_name":"Surviving Referred Customer"}'::jsonb,'{}'::jsonb);
+update customers set branch_id=pg_temp.v('branch')::uuid where profile_id in (pg_temp.v('del_cust_auth')::uuid,pg_temp.v('del_cust_surviving')::uuid);
+insert into fixture_keys select 'del_rich_cust',id::text from customers where profile_id=pg_temp.v('del_cust_auth')::uuid;
+insert into fixture_keys select 'surv_cust',id::text from customers where profile_id=pg_temp.v('del_cust_surviving')::uuid;
+
+update customers set referred_by=pg_temp.v('del_rich_cust')::uuid, preferred_stylist=pg_temp.v('del_barber_emp')::uuid
+ where id=pg_temp.v('surv_cust')::uuid;
+
+-- Add full dependent graph on del_rich_cust
+insert into favorite_services(customer_id,service_id) values (pg_temp.v('del_rich_cust')::uuid,pg_temp.v('service')::uuid);
+insert into favorite_stylists(customer_id,employee_id) values (pg_temp.v('del_rich_cust')::uuid,pg_temp.v('del_barber_emp')::uuid);
+insert into favorite_stylists(customer_id,employee_id) values (pg_temp.v('surv_cust')::uuid,pg_temp.v('del_barber_emp')::uuid);
+insert into support_tickets(customer_id,message) values (pg_temp.v('del_rich_cust')::uuid,'Need help');
+insert into loyalty_transactions(customer_id,points,reason,event_key) values (pg_temp.v('del_rich_cust')::uuid,25,'Bonus','del-cust-pts-1');
+insert into rewards(branch_id,name,points,active) values (pg_temp.v('branch')::uuid,'Free Wash DelTest',10,true);
+insert into reward_vouchers(reward_id,customer_id,name,points)
+ select id,pg_temp.v('del_rich_cust')::uuid,'Free Wash DelTest',10 from rewards where name='Free Wash DelTest' and branch_id=pg_temp.v('branch')::uuid limit 1;
+insert into gift_cards(customer_id,branch_id,face_value,balance,active)
+ values (pg_temp.v('del_rich_cust')::uuid,pg_temp.v('branch')::uuid,500,500,true);
+insert into subscriptions(customer_id,plan_id,status,starts_at,expires_at,terms)
+ values (pg_temp.v('del_rich_cust')::uuid,pg_temp.v('plan')::uuid,'active',now()-interval '1 day',now()+interval '29 days','{"tier":"PREMIUM","months":1,"price":500}'::jsonb);
+insert into private.devices(token,profile_id) values ('tok-del-cust',pg_temp.v('del_cust_auth')::uuid);
+insert into notifications(profile_id,topic,title,body,event_key) values (pg_temp.v('del_cust_auth')::uuid,'offers','Welcome','Hi','del-cust-notif-1');
+insert into private.outbox(notification_id,token) select id,'tok-del-cust' from notifications where event_key='del-cust-notif-1';
+
+-- Historical completed paid appointment for del_rich_cust (will be deleted with del_rich_cust)
+insert into appointments(branch_id,customer_id,employee_id,starts_at,ends_at,status,snapshot,total)
+ values (pg_temp.v('branch')::uuid,pg_temp.v('del_rich_cust')::uuid,pg_temp.v('del_barber_emp')::uuid,
+  now()-interval '5 days',now()-interval '5 days'+interval '45 minutes','completed','{"commission_pct":15,"points_per_unit":0.1}'::jsonb,800);
+insert into fixture_keys select 'del_cust_appt',id::text from appointments where customer_id=pg_temp.v('del_rich_cust')::uuid limit 1;
+insert into appointment_services(appointment_id,service_id,name,list_price,minutes)
+ values (pg_temp.v('del_cust_appt')::uuid,pg_temp.v('service')::uuid,'Test cut',800,45);
+insert into reviews(appointment_id,customer_id,rating,comment)
+ values (pg_temp.v('del_cust_appt')::uuid,pg_temp.v('del_rich_cust')::uuid,5,'Great');
+insert into payments(branch_id,customer_id,appointment_id,amount,currency,method,status,paid_at)
+ values (pg_temp.v('branch')::uuid,pg_temp.v('del_rich_cust')::uuid,pg_temp.v('del_cust_appt')::uuid,800,'BDT','cash','successful',now()-interval '5 days');
+insert into employee_commissions(employee_id,payment_id,amount,event_key)
+ select pg_temp.v('del_barber_emp')::uuid,id,120,'del-cust-comm-1' from payments where appointment_id=pg_temp.v('del_cust_appt')::uuid;
+
+-- Historical completed paid appointment for surv_cust with del_barber (MUST BE PRESERVED after staff_delete!)
+insert into appointments(branch_id,customer_id,employee_id,starts_at,ends_at,status,snapshot,total)
+ values (pg_temp.v('branch')::uuid,pg_temp.v('surv_cust')::uuid,pg_temp.v('del_barber_emp')::uuid,
+  now()-interval '4 days',now()-interval '4 days'+interval '45 minutes','completed','{"commission_pct":15,"points_per_unit":0.1}'::jsonb,900);
+insert into fixture_keys select 'surv_barber_appt',id::text from appointments where customer_id=pg_temp.v('surv_cust')::uuid limit 1;
+insert into appointment_services(appointment_id,service_id,name,list_price,minutes)
+ values (pg_temp.v('surv_barber_appt')::uuid,pg_temp.v('service')::uuid,'Test cut',900,45);
+insert into payments(branch_id,customer_id,appointment_id,amount,currency,method,status,paid_at)
+ values (pg_temp.v('branch')::uuid,pg_temp.v('surv_cust')::uuid,pg_temp.v('surv_barber_appt')::uuid,900,'BDT','cash','successful',now()-interval '4 days');
+insert into fixture_keys select 'surv_barber_pay',id::text from payments where appointment_id=pg_temp.v('surv_barber_appt')::uuid limit 1;
+insert into employee_commissions(employee_id,payment_id,amount,event_key)
+ values (pg_temp.v('del_barber_emp')::uuid,pg_temp.v('surv_barber_pay')::uuid,135,'sale-'||pg_temp.v('surv_barber_pay'));
+
+-- 2 walk-in customers for batch delete test
+insert into customers(id,branch_id,display_name,phone,membership_tier) values
+ (pg_temp.v('del_walkin_1')::uuid,pg_temp.v('branch')::uuid,'Walkin Batch One','+8801799900011','REGULAR'),
+ (pg_temp.v('del_walkin_2')::uuid,pg_temp.v('branch')::uuid,'Walkin Batch Two','+8801799900012','ELITE');
+insert into loyalty_accounts(customer_id) values (pg_temp.v('del_walkin_1')::uuid),(pg_temp.v('del_walkin_2')::uuid);
+
+-- Grant manager roles.manage temporarily to prove non-Owner is STILL blocked even with roles.manage!
+insert into branch_role_permissions(branch_id,role_code,permission,enabled)
+ values (pg_temp.v('branch')::uuid,'manager','roles.manage',true)
+ on conflict(branch_id,role_code,permission) do update set enabled=true;
+
+set local role authenticated;
+select pg_temp.actor('del_mgr');
+select ok(pg_temp.rejected($q$select salon_command('customers_delete',jsonb_build_object('customer_ids',jsonb_build_array(pg_temp.v('del_rich_cust'))),gen_random_uuid())$q$),
+ 'Manager cannot delete customers even with crm.manage and roles.manage');
+select ok(pg_temp.rejected($q$select salon_command('staff_delete',jsonb_build_object('employee_ids',jsonb_build_array(pg_temp.v('del_barber_emp'))),gen_random_uuid())$q$),
+ 'Manager cannot delete staff even with staff.manage and roles.manage');
+
+select pg_temp.actor('del_barber');
+select ok(pg_temp.rejected($q$select salon_command('customers_delete',jsonb_build_object('customer_ids',jsonb_build_array(pg_temp.v('del_walkin_1'))),gen_random_uuid())$q$),
+ 'Barber cannot delete customers');
+select ok(pg_temp.rejected($q$select salon_command('staff_delete',jsonb_build_object('employee_ids',jsonb_build_array(pg_temp.v('del_mgr_emp'))),gen_random_uuid())$q$),
+ 'Barber cannot delete staff');
+
+select pg_temp.actor('alice');
+select ok(pg_temp.rejected($q$select salon_command('customers_delete',jsonb_build_object('customer_ids',jsonb_build_array(pg_temp.v('del_walkin_1'))),gen_random_uuid())$q$),
+ 'Customer cannot delete customers');
+
+-- Owner validation & guard checks
+select pg_temp.actor('owner');
+select ok(pg_temp.rejected($q$select salon_command('customers_delete','{"customer_ids":[]}'::jsonb,gen_random_uuid())$q$),
+ 'customers_delete rejects empty customer_ids array');
+select ok(pg_temp.rejected($q$select salon_command('customers_delete',jsonb_build_object('customer_ids',jsonb_build_array(pg_temp.v('barber_orphan_cust'))),gen_random_uuid())$q$),
+ 'customers_delete hard-blocks deleting a customer row linked to an employee profile');
+select ok(pg_temp.rejected($q$select salon_command('staff_delete','{"employee_ids":[]}'::jsonb,gen_random_uuid())$q$),
+ 'staff_delete rejects empty employee_ids array');
+select ok(pg_temp.rejected($q$select salon_command('staff_delete',jsonb_build_object('employee_ids',jsonb_build_array(pg_temp.v('owner_emp'))),gen_random_uuid())$q$),
+ 'staff_delete hard-blocks Owner from deleting own account');
+select ok(pg_temp.rejected($q$select salon_command('staff_delete',jsonb_build_object('employee_ids',jsonb_build_array(pg_temp.v('del_barber_emp'),pg_temp.v('del_owner2_emp'))),gen_random_uuid())$q$),
+ 'staff_delete hard-blocks any batch containing an Owner account atomically');
+
+-- Owner individual customer delete (with full FK dependency graph)
+insert into fixture_keys values('del_cust_single_res',
+ salon_command('customers_delete',jsonb_build_object('customer_ids',jsonb_build_array(pg_temp.v('del_rich_cust'))),gen_random_uuid())::text);
+select is((pg_temp.v('del_cust_single_res')::jsonb->>'deleted_count')::int,1,
+ 'customers_delete returns deleted_count=1 for single delete');
+
+-- Owner batch customer delete with duplicate UUID deduplication
+insert into fixture_keys values('del_cust_batch_res',
+ salon_command('customers_delete',jsonb_build_object('customer_ids',jsonb_build_array(pg_temp.v('del_walkin_1'),pg_temp.v('del_walkin_2'),pg_temp.v('del_walkin_1'))),gen_random_uuid())::text);
+select is((pg_temp.v('del_cust_batch_res')::jsonb->>'deleted_count')::int,2,
+ 'customers_delete deduplicates and deletes batch customers atomically');
+
+reset role;
+select ok(not exists(select 1 from customers where id in (pg_temp.v('del_rich_cust')::uuid,pg_temp.v('del_walkin_1')::uuid,pg_temp.v('del_walkin_2')::uuid)),
+ 'Deleted customers are removed from public.customers');
+select ok(not exists(select 1 from profiles where id=pg_temp.v('del_cust_auth')::uuid)
+ and not exists(select 1 from auth.users where id=pg_temp.v('del_cust_auth')::uuid),
+ 'Deleted auth-backed customer is removed from public.profiles and auth.users');
+select ok((select referred_by is null from customers where id=pg_temp.v('surv_cust')::uuid),
+ 'Deleting a referrer clears referred_by on surviving customers instead of deleting them');
+select ok(exists(select 1 from audit_logs where operation='customers_delete' and actor=pg_temp.v('owner')::uuid and record_id like '%Delete Rich Customer%'),
+ 'customers_delete writes an explicit audit_logs entry with metadata');
+
+-- Owner batch staff delete (Manager + Barber) preserving historical appointments & revenue
+set local role authenticated;
+select pg_temp.actor('owner');
+insert into fixture_keys values('del_staff_batch_res',
+ salon_command('staff_delete',jsonb_build_object('employee_ids',jsonb_build_array(pg_temp.v('del_mgr_emp'),pg_temp.v('del_barber_emp'))),gen_random_uuid())::text);
+select is((pg_temp.v('del_staff_batch_res')::jsonb->>'deleted_count')::int,2,
+ 'staff_delete deletes selected Manager and Barber atomically');
+
+-- Verify salon_view('visits') still shows surviving customer historical visit with former stylist name
+select ok(exists(
+ select 1 from jsonb_array_elements(salon_view('visits',jsonb_build_object('customer_id',pg_temp.v('surv_cust')))->'visits') v
+ where v->>'id'=pg_temp.v('surv_barber_appt') and v->>'stylist'='Delete Test Barber'
+), 'Historical visit remains visible in salon_view(visits) with former stylist name after staff deletion');
+
+-- Verify deleted staff member can no longer access salon_view
+select pg_temp.actor('del_barber');
+select ok(pg_temp.rejected($q$select salon_view('identity')$q$),
+ 'Deleted staff account immediately loses access to salon_view');
+
+reset role;
+select ok(not exists(select 1 from employees where id in (pg_temp.v('del_mgr_emp')::uuid,pg_temp.v('del_barber_emp')::uuid))
+ and not exists(select 1 from profiles where id in (pg_temp.v('del_mgr')::uuid,pg_temp.v('del_barber')::uuid))
+ and not exists(select 1 from auth.users where id in (pg_temp.v('del_mgr')::uuid,pg_temp.v('del_barber')::uuid)),
+ 'Deleted staff are removed from employees, profiles, and auth.users');
+select ok(not exists(select 1 from customers where id=pg_temp.v('barber_orphan_cust')::uuid),
+ 'staff_delete cleans up orphan customer rows tied to deleted staff profile');
+select ok((select employee_id is null and snapshot->>'former_stylist_name'='Delete Test Barber' from appointments where id=pg_temp.v('surv_barber_appt')::uuid)
+ and exists(select 1 from payments where id=pg_temp.v('surv_barber_pay')::uuid and status='successful'),
+ 'staff_delete preserves historical customer appointments and payments with employee_id set to NULL');
+select ok((select preferred_stylist is null from customers where id=pg_temp.v('surv_cust')::uuid),
+ 'staff_delete clears customers.preferred_stylist for deleted staff');
+select ok(exists(select 1 from inventory_movements where note='Manager restock' and actor is null),
+ 'staff_delete preserves inventory_movements and sets actor to NULL');
+select ok(exists(select 1 from audit_logs where operation='staff_delete' and actor=pg_temp.v('owner')::uuid and record_id like '%Delete Test Barber%'),
+ 'staff_delete writes an explicit audit_logs entry with staff metadata');
+-- Verify refunding a historical appointment payment after stylist deletion succeeds cleanly
+select ok((private.refund(pg_temp.v('surv_barber_pay')::uuid,100,'Post-staff-delete refund','refund-after-staff-del')->>'id') is not null,
+ 'Refunding a historical visit payment succeeds after the stylist was deleted');
+
 select * from finish();
 rollback;

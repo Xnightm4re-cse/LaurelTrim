@@ -927,6 +927,129 @@ fun GoldOutlinedAction(label: String, enabled: Boolean = true, modifier: Modifie
     ) { Text(label) }
 }
 
+fun deleteCustomersInput(ids: Collection<String>): JSONObject =
+    obj("customer_ids" to JSONArray(SalonRules.deletePayloadIds(ids)))
+
+fun deleteStaffInput(ids: Collection<String>): JSONObject =
+    obj("employee_ids" to JSONArray(SalonRules.deletePayloadIds(ids)))
+
+@Composable
+fun OwnerSelectToggle(active: Boolean, onToggle: () -> Unit) {
+    val isDark = LocalSalonDarkTheme.current
+    val goldAccent = if (isDark) ChampagneGold else AntiqueBronze
+    OutlinedButton(
+        onClick = onToggle,
+        enabled = !LocalScreen.current.busy,
+        shape = RoundedCornerShape(10.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+        border = BorderStroke(1.dp, goldAccent.copy(alpha = if (active) 0.85f else 0.50f)),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = if (active) goldAccent.copy(alpha = if (isDark) 0.18f else 0.12f) else Color.Transparent,
+            contentColor = goldAccent
+        ),
+        modifier = Modifier.heightIn(min = 38.dp)
+    ) {
+        Text(if (active) "Done" else "Select", style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+@Composable
+fun OwnerSelectionCheckbox(
+    checked: Boolean,
+    contentDescription: String,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val isDark = LocalSalonDarkTheme.current
+    val goldAccent = if (isDark) ChampagneGold else AntiqueBronze
+    Checkbox(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        colors = CheckboxDefaults.colors(
+            checkedColor = goldAccent,
+            uncheckedColor = MaterialTheme.colorScheme.outline,
+            checkmarkColor = if (isDark) Color(0xFF141418) else Color.White
+        ),
+        modifier = Modifier.semantics { this.contentDescription = contentDescription }
+    )
+}
+
+@Composable
+fun OwnerSelectionBar(
+    selectedCount: Int,
+    selectAllLabel: String,
+    onSelectAll: () -> Unit,
+    onClear: () -> Unit,
+    onDeleteSelected: () -> Unit
+) {
+    TactileCard(active = selectedCount > 0, contentPadding = PaddingValues(14.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                "$selectedCount selected",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onSelectAll, enabled = !LocalScreen.current.busy) {
+                    Text(selectAllLabel, style = MaterialTheme.typography.labelMedium)
+                }
+                if (selectedCount > 0) {
+                    TextButton(onClick = onClear, enabled = !LocalScreen.current.busy) {
+                        Text("Clear", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
+        DestructiveAction(
+            label = "Delete Selected ($selectedCount)",
+            enabled = selectedCount > 0,
+            modifier = Modifier.fillMaxWidth(),
+            click = onDeleteSelected
+        )
+    }
+}
+
+@Composable
+fun OwnerDeleteConfirmDialog(
+    title: String,
+    body: String,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    val isDark = LocalSalonDarkTheme.current
+    val crimson = if (isDark) Color(0xFFE06C75) else Color(0xFFB3261E)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = if (isDark) Color(0xFF141418) else Color(0xFFFFFFFF),
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        title = { Text(title, style = MaterialTheme.typography.titleMedium) },
+        text = { Text(body, style = MaterialTheme.typography.bodyMedium) },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                enabled = !LocalScreen.current.busy,
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = crimson,
+                    contentColor = if (isDark) Color(0xFF141418) else Color.White
+                )
+            ) {
+                Text(confirmLabel)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !LocalScreen.current.busy) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
 @Composable
 fun Money(v: String) {
     Text(

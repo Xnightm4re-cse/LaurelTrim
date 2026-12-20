@@ -758,6 +758,7 @@ fun Shift() {
 }
 @Composable
 fun People(go: (String) -> Unit) {
+    val m = LocalModel.current
     val s = LocalScreen.current
     val isDark = LocalSalonDarkTheme.current
     var query by rememberSaveable { mutableStateOf("") }
@@ -765,6 +766,10 @@ fun People(go: (String) -> Unit) {
     var inactivity by rememberSaveable { mutableStateOf("") }
     var tierFilter by rememberSaveable { mutableStateOf("") }
     var page by rememberSaveable(search, tierFilter, inactivity) { mutableIntStateOf(0) }
+    var selectMode by rememberSaveable { mutableStateOf(false) }
+    var selectedCustomerIds by remember { mutableStateOf(emptySet<String>()) }
+    var pendingSingleDelete by remember { mutableStateOf<JSONObject?>(null) }
+    var confirmBatchDelete by remember { mutableStateOf(false) }
 
     LaunchedEffect(query) {
         val trimmed = query.trim()
@@ -782,7 +787,21 @@ fun People(go: (String) -> Unit) {
     )
     val peopleInput = peopleQueryJson(peopleFilter)
 
-    Section("Customer CRM & Directory")
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Box(Modifier.weight(1f)) {
+            Section("Customer CRM & Directory")
+        }
+        if (s.isOwner) {
+            OwnerSelectToggle(active = selectMode) {
+                selectMode = !selectMode
+                if (!selectMode) selectedCustomerIds = emptySet()
+            }
+        }
+    }
     SalonSearchField(
         value = query,
         onValueChange = { query = it },
@@ -876,6 +895,22 @@ fun People(go: (String) -> Unit) {
     ) { d ->
         val rawCustomers = d.rows("customers")
         val customers = rawCustomers.filter { peopleFilter.matchesTier(it.str("tier")) }
+        val visibleIds = remember(customers) { customers.map { it.str("id") }.filter(String::isNotBlank).toSet() }
+        LaunchedEffect(visibleIds) {
+            val cleaned = selectedCustomerIds.intersect(visibleIds)
+            if (cleaned != selectedCustomerIds) selectedCustomerIds = cleaned
+        }
+
+        if (s.isOwner && selectMode && customers.isNotEmpty()) {
+            OwnerSelectionBar(
+                selectedCount = selectedCustomerIds.size,
+                selectAllLabel = "Select visible",
+                onSelectAll = { selectedCustomerIds = visibleIds },
+                onClear = { selectedCustomerIds = emptySet() },
+                onDeleteSelected = { confirmBatchDelete = true }
+            )
+        }
+
         if (customers.isEmpty()) {
             val emptyMessage = if (peopleFilter.tier != null) {
                 "No ${SalonRules.label(peopleFilter.tier)} customer profiles match the current filters."
@@ -897,14 +932,23 @@ fun People(go: (String) -> Unit) {
         }
         customers.forEach { c ->
             key(c.str("id")) {
-                TactileCard {
-                    val id = c.str("id")
+                val id = c.str("id")
+                val isSelected = s.isOwner && selectMode && id in selectedCustomerIds
+                TactileCard(active = isSelected) {
                     val tier = c.str("tier").ifBlank { "REGULAR" }
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        if (s.isOwner && selectMode) {
+                            OwnerSelectionCheckbox(
+                                checked = isSelected,
+                                contentDescription = "Select ${c.str("display_name")}"
+                            ) { checked ->
+                                selectedCustomerIds = if (checked) selectedCustomerIds + id else selectedCustomerIds - id
+                            }
+                        }
                         PersonAvatar(c.str("display_name"), c.str("photo_path"), size = 44.dp, highlight = tier != "REGULAR")
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Row(
@@ -960,18 +1004,83 @@ fun People(go: (String) -> Unit) {
                         Action("Booking History") { go("history/" + id) }
                     }
                     if (s.can("schedule.manage")) Action("Book Appointment") { go("book/any/" + id + "/new") }
+                    if (s.isOwner) {
+                        DestructiveAction("Delete Customer", modifier = Modifier.fillMaxWidth()) {
+                            pendingSingleDelete = c
+                        }
+                    }
                 }
             }
         }
         Pager(page, rawCustomers.size) { page = it }
+
+        if (s.isOwner) {
+            pendingSingleDelete?.let { target ->
+                val targetId = target.str("id")
+                val targetName = target.str("display_name")
+                val targetPhone = target.str("phone").ifBlank { "No phone on file" }
+                val visits = target.str("total_visits", "0")
+                OwnerDeleteConfirmDialog(
+                    title = "Delete $targetName?",
+                    body = "Phone: $targetPhone\nCompleted visits: $visits\n\nThis permanently deletes this customer profile, their appointments, payments, loyalty balance, memberships, and sign-in account. This action cannot be undone.",
+                    confirmLabel = "Delete permanently",
+                    onDismiss = { pendingSingleDelete = null },
+                    onConfirm = {
+                        m.command("customers_delete", deleteCustomersInput(listOf(targetId))) {
+                            pendingSingleDelete = null
+                            selectedCustomerIds = selectedCustomerIds - targetId
+                        }
+                    }
+                )
+            }
+            if (confirmBatchDelete && selectedCustomerIds.isNotEmpty()) {
+                val chosen = customers.filter { it.str("id") in selectedCustomerIds }
+                val preview = SalonRules.selectionPreview(chosen.map { it.str("display_name") })
+                val count = selectedCustomerIds.size
+                OwnerDeleteConfirmDialog(
+                    title = "Delete $count selected ${if (count == 1) "customer" else "customers"}?",
+                    body = "Selected: $preview\n\nThis permanently deletes every selected customer profile along with their appointments, payments, loyalty points, memberships, and sign-in accounts. This action cannot be undone.",
+                    confirmLabel = "Delete $count ${if (count == 1) "customer" else "customers"}",
+                    onDismiss = { confirmBatchDelete = false },
+                    onConfirm = {
+                        val idsToDelete = selectedCustomerIds
+                        m.command("customers_delete", deleteCustomersInput(idsToDelete)) {
+                            confirmBatchDelete = false
+                            selectedCustomerIds = emptySet()
+                            selectMode = false
+                        }
+                    }
+                )
+            }
+        }
     }
 }
 @Composable
 fun Team() {
+    val m = LocalModel.current
     val s = LocalScreen.current
     val isDark = LocalSalonDarkTheme.current
     var sectionTab by rememberSaveable { mutableIntStateOf(0) }
-    Section("Team directory")
+    var selectMode by rememberSaveable { mutableStateOf(false) }
+    var selectedEmployeeIds by remember { mutableStateOf(emptySet<String>()) }
+    var pendingSingleDelete by remember { mutableStateOf<JSONObject?>(null) }
+    var confirmBatchDelete by remember { mutableStateOf(false) }
+
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Box(Modifier.weight(1f)) {
+            Section("Team directory")
+        }
+        if (s.isOwner && (!s.can("roles.manage") || sectionTab == 0)) {
+            OwnerSelectToggle(active = selectMode) {
+                selectMode = !selectMode
+                if (!selectMode) selectedEmployeeIds = emptySet()
+            }
+        }
+    }
     Remote("team") { d ->
         val roles = d.rows("roles")
             .filter { it.str("code") != "owner" && (!it.optBoolean("privileged") || s.can("roles.manage")) }
@@ -981,7 +1090,13 @@ fun Team() {
             SegmentedToggle(
                 options = listOf("Directory", "Permissions"),
                 selectedIndex = sectionTab,
-                onSelect = { sectionTab = it }
+                onSelect = {
+                    sectionTab = it
+                    if (it != 0) {
+                        selectMode = false
+                        selectedEmployeeIds = emptySet()
+                    }
+                }
             )
         }
 
@@ -1001,6 +1116,26 @@ fun Team() {
                 )
             )
             val team = d.rows("employees")
+            val eligibleIds = remember(team, s.staffId) {
+                team.filter { SalonRules.isDeletableStaff(it.str("id"), it.str("role"), s.staffId) }
+                    .map { it.str("id") }
+                    .toSet()
+            }
+            LaunchedEffect(eligibleIds) {
+                val cleaned = selectedEmployeeIds.intersect(eligibleIds)
+                if (cleaned != selectedEmployeeIds) selectedEmployeeIds = cleaned
+            }
+
+            if (s.isOwner && selectMode) {
+                OwnerSelectionBar(
+                    selectedCount = selectedEmployeeIds.size,
+                    selectAllLabel = "Select eligible",
+                    onSelectAll = { selectedEmployeeIds = eligibleIds },
+                    onClear = { selectedEmployeeIds = emptySet() },
+                    onDeleteSelected = { confirmBatchDelete = true }
+                )
+            }
+
             Remote("shift") { shiftData ->
                 val schedulesByEmployee = shiftData.rows("schedules").groupBy { it.str("employee_id") }
                 team.forEach { e ->
@@ -1012,6 +1147,8 @@ fun Team() {
                         val empSchedules = schedulesByEmployee[id].orEmpty()
                             .sortedWith(compareBy<JSONObject> { it.optInt("weekday") }.thenBy { it.str("opens") })
                         val canEdit = e.str("role") !in listOf("owner", "manager") || s.can("roles.manage")
+                        val isDeletable = s.isOwner && SalonRules.isDeletableStaff(id, e.str("role"), s.staffId)
+                        val isSelected = selectMode && isDeletable && id in selectedEmployeeIds
                         var expanded by rememberSaveable(id) { mutableStateOf(false) }
                         var detailTab by rememberSaveable(id) { mutableIntStateOf(0) }
                         var expandedDay by rememberSaveable(id) { mutableIntStateOf(0) }
@@ -1023,7 +1160,7 @@ fun Team() {
 
                         TactileCard(
                             modifier = Modifier.animateContentSize(SalonMotion.IntSizeSpring),
-                            active = expanded,
+                            active = expanded || isSelected,
                             contentPadding = PaddingValues(14.dp)
                         ) {
                             Row(
@@ -1033,6 +1170,28 @@ fun Team() {
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
+                                if (s.isOwner && selectMode) {
+                                    if (isDeletable) {
+                                        OwnerSelectionCheckbox(
+                                            checked = isSelected,
+                                            contentDescription = "Select ${e.str("display_name")}"
+                                        ) { checked ->
+                                            selectedEmployeeIds = if (checked) selectedEmployeeIds + id else selectedEmployeeIds - id
+                                        }
+                                    } else {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDark) 0.65f else 0.9f)
+                                        ) {
+                                            Text(
+                                                "Protected",
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
                                 PersonAvatar(e.str("display_name"), e.str("photo_path"), size = 44.dp, highlight = active)
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Row(
@@ -1254,6 +1413,11 @@ fun Team() {
                                             obj("employee_id" to id)
                                         )
                                         PhotoButton("team", "staff_edit", id)
+                                        if (isDeletable) {
+                                            DestructiveAction("Delete Staff Account", modifier = Modifier.fillMaxWidth()) {
+                                                pendingSingleDelete = e
+                                            }
+                                        }
                                     } else {
                                         Text(
                                             "Owner permissions are required to edit this profile.",
@@ -1265,6 +1429,49 @@ fun Team() {
                             }
                         }
                     }
+                }
+            }
+
+            if (s.isOwner) {
+                pendingSingleDelete?.let { target ->
+                    val targetId = target.str("id")
+                    val targetName = target.str("display_name")
+                    val targetCode = target.str("employee_code").ifBlank { "Staff" }
+                    val targetRole = SalonRules.label(target.str("role"))
+                    OwnerDeleteConfirmDialog(
+                        title = "Delete $targetName ($targetCode)?",
+                        body = "Role: $targetRole\n\nThis permanently deletes this staff account and immediately revokes their app access. Historical customer appointments and shop revenue will be preserved. This action cannot be undone.",
+                        confirmLabel = "Delete staff account",
+                        onDismiss = { pendingSingleDelete = null },
+                        onConfirm = {
+                            m.command("staff_delete", deleteStaffInput(listOf(targetId))) {
+                                pendingSingleDelete = null
+                                selectedEmployeeIds = selectedEmployeeIds - targetId
+                            }
+                        }
+                    )
+                }
+                if (confirmBatchDelete && selectedEmployeeIds.isNotEmpty()) {
+                    val chosen = team.filter { it.str("id") in selectedEmployeeIds }
+                    val preview = SalonRules.selectionPreview(chosen.map { emp ->
+                        val code = emp.str("employee_code")
+                        if (code.isNotBlank()) "${emp.str("display_name")} ($code)" else emp.str("display_name")
+                    })
+                    val count = selectedEmployeeIds.size
+                    OwnerDeleteConfirmDialog(
+                        title = "Delete $count selected staff ${if (count == 1) "account" else "accounts"}?",
+                        body = "Selected: $preview\n\nEvery selected staff member will immediately lose app access. Historical customer visits and shop revenue will be preserved. This action cannot be undone.",
+                        confirmLabel = "Delete $count ${if (count == 1) "account" else "accounts"}",
+                        onDismiss = { confirmBatchDelete = false },
+                        onConfirm = {
+                            val idsToDelete = selectedEmployeeIds
+                            m.command("staff_delete", deleteStaffInput(idsToDelete)) {
+                                confirmBatchDelete = false
+                                selectedEmployeeIds = emptySet()
+                                selectMode = false
+                            }
+                        }
+                    )
                 }
             }
         } else if (s.can("roles.manage")) {
